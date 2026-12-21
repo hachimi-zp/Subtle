@@ -37,6 +37,9 @@ public final class AppleTranslator: ObservableObject {
             switch state {
             case .installed:
                 status = .installed
+                if attachedSession == nil && downloadConfiguration == nil {
+                    downloadConfiguration = TranslationSession.Configuration(source: sourceLang, target: targetLang)
+                }
             case .supported:
                 status = .downloadable
             case .unsupported:
@@ -93,6 +96,7 @@ public final class AppleTranslator: ObservableObject {
             return out
         }
 
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let session = TranslationSession(installedSource: sourceLang, target: targetLang)
             let response = try await session.translate(trimmed)
@@ -100,6 +104,7 @@ public final class AppleTranslator: ObservableObject {
             storeCache(key: trimmed, value: out)
             return out
         }
+        #endif
 
         return nil
     }
