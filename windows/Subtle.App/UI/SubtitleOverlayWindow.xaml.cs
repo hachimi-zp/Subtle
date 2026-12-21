@@ -1,0 +1,223 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Documents;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using Subtle.Core.Engine;
+using Subtle.Core.Models;
+using WinForms = System.Windows.Forms;
+
+namespace Subtle.App.UI;
+
+public partial class SubtitleOverlayWindow : Window
+{
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WM_MOUSEACTIVATE = 0x0021;
+    private const int MA_NOACTIVATE = 3;
+
+    private readonly TranslationPipeline _pipeline;
+    private readonly AppSettings _settings;
+    private bool _lastVisible;
+
+    public SubtitleOverlayWindow(TranslationPipeline pipeline, AppSettings settings)
+    {
+        InitializeComponent();
+        _pipeline = pipeline;
+        _settings = settings;
+
+        _pipeline.StateChanged += OnPipelineStateChanged;
+        _settings.PropertyChanged += OnSettingsChanged;
+
+        RepositionOnActiveMonitor();
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+        SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+
+        var source = HwndSource.FromHwnd(hwnd);
+        source?.AddHook(WndProc);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_MOUSEACTIVATE)
+        {
+            handled = true;
+            return (IntPtr)MA_NOACTIVATE;
+        }
+        return IntPtr.Zero;
+    }
+
+    private void OnSettingsChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            RepositionOnActiveMonitor();
+            RenderSubtitle(_pipeline.CurrentSubtitle, _pipeline.IsVisible);
+        });
+    }
+
+    private void OnPipelineStateChanged(SubtitlePayload? payload, bool visible)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (visible && !_lastVisible)
+            {
+                RepositionOnActiveMonitor();
+            }
+            _lastVisible = visible;
+            RenderSubtitle(payload, visible);
+        });
+    }
+
+    public void RepositionOnActiveMonitor()
+    {
+        try
+        {
+            var cursor = WinForms.Cursor.Position;
+            var screen = WinForms.Screen.FromPoint(cursor);
+            var work = screen.WorkingArea;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+            var scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+            var workLeft = work.Left / scaleX;
+            var workWidth = work.Width / scaleX;
+            var workBottom = work.Bottom / scaleY;
+
+            Left = workLeft + (workWidth - Width) / 2.0;
+            Top = workBottom - Height - _settings.BottomOffset;
+        }
+        catch
+        {
+            var area = SystemParameters.WorkArea;
+            Left = area.Left + (area.Width - Width) / 2.0;
+            Top = area.Bottom - Height - _settings.BottomOffset;
+        }
+    }
+
+    private void RenderSubtitle(SubtitlePayload? payload, bool visible)
+    {
+        if (!visible || payload is null || !_settings.IsEnabled)
+        {
+            AnimateVisibility(false);
+            return;
+        }
+
+        var fontFamily = new FontFamily(_settings.FontStyle.ToWpfFontFamily());
+        var fontSize = _settings.FontSize;
+        var bgAlpha = Math.Clamp(_settings.BoxOpacity, 0.0, 1.0);
+        var noBox = bgAlpha < 0.45;
+        var isCompact = _settings.DisplayStyle == DisplayStyle.CompactPill;
+
+        // Card styling
+        var bgByte = (byte)Math.Round(bgAlpha * 255.0);
+        CardBorder.Background = new SolidColorBrush(Color.FromArgb(bgByte, 20, 23, 28));
+
+        var borderScale = Math.Min(1.0, bgAlpha * 1.4);
+        if (bgAlpha > 0.03)
+        {
+            var borderColor = payload.IsAfterglow
+                ? Color.FromArgb((byte)Math.Round(0.34 * borderScale * 255), 255, 214, 115)
+                : Color.FromArgb((byte)Math.Round(0.15 * borderScale * 255), 255, 255, 255);
+            CardBorder.BorderBrush = new SolidColorBrush(borderColor);
+            CardBorder.BorderThickness = new Thickness(1);
+        }
+        else
+        {
+            CardBorder.BorderBrush = Brushes.Transparent;
+            CardBorder.BorderThickness = new Thickness(0);
+        }
+
+        CardBorder.CornerRadius = new CornerRadius(isCompact ? 20 : 16);
+        CardBorder.Padding = isCompact ? new Thickness(18, 10, 18, 10) : new Thickness(22, 12, 22, 12);
+        CardShadow.Opacity = 0.34 * bgAlpha;
+
+        // Strong readable cinema shadow when box background is transparent
+        TextShadow.BlurRadius = noBox ? 5.5 : 2.0;
+        TextShadow.Opacity = noBox ? 0.95 : 0.28;
+        TextShadow.ShadowDepth = noBox ? 1.5 : 1.0;
+
+        // Chinese source line
+        SourceRow.Visibility = _settings.ShowChineseSource ? Visibility.Visible : Visibility.Collapsed;
+        SourceRow.HorizontalAlignment = isCompact ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        ChineseText.Text = payload.SourceChinese;
+        ChineseText.FontFamily = fontFamily;
+        ChineseText.FontSize = Math.Max(11, fontSize * 0.68);
+        ChineseText.TextAlignment = isCompact ? TextAlignment.Left : TextAlignment.Center;
+        ChineseText.Foreground = new SolidColorBrush(Color.FromArgb((byte)(noBox ? 230 : 168), 255, 255, 255));
+
+        var showScene = _settings.EnableSceneAdaptation && payload.Tier != DisplayTier.Word && payload.Scene != SceneKind.General;
+        TierBadgeText.Text = showScene
+            ? $"{payload.Scene.ToChineseLabel()} {payload.Tier.BadgeText()}"
+            : payload.Tier.BadgeText();
+        TierBadgeText.Foreground = payload.IsAfterglow
+            ? new SolidColorBrush(Color.FromArgb(235, 255, 219, 122))
+            : new SolidColorBrush(Color.FromArgb(165, 255, 255, 255));
+        TierBadge.Visibility = isCompact ? Visibility.Collapsed : Visibility.Visible;
+
+        // Multi-line wrapped English subtitle with single-chunk warm-gold highlight
+        EnglishText.Inlines.Clear();
+        EnglishText.FontFamily = fontFamily;
+        EnglishText.FontSize = isCompact ? Math.Max(14, fontSize * 0.92) : fontSize;
+        EnglishText.LineHeight = (isCompact ? Math.Max(14, fontSize * 0.92) : fontSize) * 1.42;
+        EnglishText.TextAlignment = isCompact ? TextAlignment.Left : TextAlignment.Center;
+
+        var baseBrush = new SolidColorBrush(Color.FromArgb(248, 255, 255, 255));
+        var highlightBrush = new SolidColorBrush(Color.FromRgb(255, 219, 122));
+
+        foreach (var seg in payload.Segments)
+        {
+            var run = new Run(seg.Text)
+            {
+                Foreground = seg.IsHighlighted ? highlightBrush : baseBrush,
+                FontWeight = seg.IsHighlighted ? FontWeights.SemiBold : FontWeights.Medium
+            };
+            EnglishText.Inlines.Add(run);
+        }
+
+        if (payload.IsStreaming)
+        {
+            EnglishText.Inlines.Add(new Run(" ▍") { Foreground = highlightBrush });
+        }
+
+        AnimateVisibility(true);
+    }
+
+    private void AnimateVisibility(bool show)
+    {
+        if (show)
+        {
+            CardBorder.Visibility = Visibility.Visible;
+            var anim = new DoubleAnimation(_settings.Opacity, TimeSpan.FromMilliseconds(180));
+            CardBorder.BeginAnimation(OpacityProperty, anim);
+        }
+        else if (CardBorder.Visibility == Visibility.Visible)
+        {
+            var anim = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(220));
+            anim.Completed += (_, _) =>
+            {
+                if (!_pipeline.IsVisible || !_settings.IsEnabled)
+                {
+                    CardBorder.Visibility = Visibility.Collapsed;
+                }
+            };
+            CardBorder.BeginAnimation(OpacityProperty, anim);
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
+}

@@ -1,0 +1,17 @@
+# Build outputs
+dist/
+macos/.build/
+macos/.swiftpm/
+windows/**/bin/
+windows/**/obj/
+windows/.vs/
+
+# Temporary downloaded raw files
+scripts/cedict.txt.gz
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.user
+*.suo
+*.log

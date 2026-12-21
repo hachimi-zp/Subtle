@@ -1,0 +1,68 @@
+<Window x:Class="Subtle.App.UI.SubtitleOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Focusable="False"
+        IsHitTestVisible="False"
+        ResizeMode="NoResize"
+        Width="820"
+        Height="380">
+    <Grid VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,10">
+        <Border x:Name="CardBorder"
+                Visibility="Collapsed"
+                MaxWidth="740"
+                CornerRadius="16"
+                Padding="22,12"
+                BorderThickness="1">
+            <Border.Effect>
+                <DropShadowEffect x:Name="CardShadow" Color="Black" BlurRadius="18" ShadowDepth="6" Opacity="0.32" />
+            </Border.Effect>
+
+            <StackPanel x:Name="ContentStack" Orientation="Vertical">
+                <!-- Chinese source + tier badge row -->
+                <StackPanel x:Name="SourceRow"
+                            Orientation="Horizontal"
+                            HorizontalAlignment="Center"
+                            Margin="0,0,0,5">
+                    <TextBlock x:Name="ChineseText"
+                               MaxWidth="610"
+                               TextWrapping="Wrap"
+                               TextAlignment="Center"
+                               Foreground="#A8FFFFFF"
+                               FontSize="12"
+                               VerticalAlignment="Center" />
+                    <Border x:Name="TierBadge"
+                            Margin="8,0,0,0"
+                            Padding="6,1"
+                            CornerRadius="8"
+                            Background="#1FFFFFFF"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="TierBadgeText"
+                                   FontSize="10"
+                                   FontWeight="Medium"
+                                   Foreground="#B8FFFFFF" />
+                    </Border>
+                </StackPanel>
+
+                <!-- Multi-line wrapped English subtitle with warm-gold [[highlight]] -->
+                <TextBlock x:Name="EnglishText"
+                           MaxWidth="680"
+                           TextWrapping="Wrap"
+                           TextAlignment="Center"
+                           LineHeight="26"
+                           FontSize="18"
+                           FontWeight="Medium"
+                           Foreground="#F8FFFFFF">
+                    <TextBlock.Effect>
+                        <DropShadowEffect x:Name="TextShadow" Color="Black" BlurRadius="3" ShadowDepth="1" Opacity="0.35" />
+                    </TextBlock.Effect>
+                </TextBlock>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
