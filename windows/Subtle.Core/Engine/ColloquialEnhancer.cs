@@ -92,6 +92,36 @@ public static class ColloquialEnhancer
         var pieces = SplitClauses(input);
         if (pieces.Count == 0) return null;
 
+        // Fast path: if no sub-clause triggers curated slang/phrase stitching, translate the whole sentence in ONE call
+        var needsClauseStitching = false;
+        foreach (var piece in pieces)
+        {
+            var core = piece.Text.Trim();
+            if (StandaloneClauseMap.ContainsKey(core) ||
+                (core.EndsWith("开播了", StringComparison.Ordinal) && core.Length > 3) ||
+                (core.EndsWith("下播了", StringComparison.Ordinal) && core.Length > 3) ||
+                (core.EndsWith("鸽了", StringComparison.Ordinal) && core.Length > 2))
+            {
+                needsClauseStitching = true;
+                break;
+            }
+            if (pieces.Count > 1 && lexicon.MatchPhrase(core) is not null)
+            {
+                lexicon.FinishPhraseUtterance();
+                needsClauseStitching = true;
+                break;
+            }
+        }
+
+        if (!needsClauseStitching)
+        {
+            var prepped = ApplyPreMt(input);
+            var rawMt = await mtTranslate(prepped);
+            if (rawMt is null) return null;
+            var polished = ApplyPostMt(rawMt).Trim();
+            return string.IsNullOrEmpty(polished) ? null : polished;
+        }
+
         var translatedPieces = new List<string>(pieces.Count);
         var usedHighlight = false;
 

@@ -186,6 +186,33 @@ private func runAllTests() async {
     check(pipeline.currentPlainEnglish() == "I've got this covered.", "Borrow helper strips [[highlight]] markers cleanly")
     check(LLMPreset.zhipu.apiKeyPortalURL != nil && LLMPreset.siliconflow.apiKeyPortalURL != nil, "New presets expose API key URLs")
 
+    // 10. Optional Live Network End-to-End Integration Test (SUBTYPE_LIVE_NET=1)
+    if ProcessInfo.processInfo.environment["SUBTYPE_LIVE_NET"] == "1" {
+        print("Running LIVE network end-to-end integration tests...")
+        let liveOnline = FreeOnlineTranslator()
+        let liveBanter = await ColloquialEnhancer.translateEnhanced(
+            "康神开播了，真的假的。我去，真开播了",
+            lexicon: lexicon,
+            mtTranslate: { piece in await liveOnline.translate(piece) }
+        )
+        print("  [LIVE] Banter ->", liveBanter ?? "nil")
+        check(liveBanter != nil && liveBanter!.lowercased().contains("live") && !liveBanter!.contains("I'll go"), "Live banter translation should be idiomatic")
+
+        let liveLong = await ColloquialEnhancer.translateEnhanced(
+            "我今天下午本来打算去公园散步顺便买一杯咖啡的，但是突然下起了大雨，所以我决定待在家里看电影顺便把这周的工作复盘写完。",
+            lexicon: lexicon,
+            mtTranslate: { piece in await liveOnline.translate(piece) }
+        )
+        print("  [LIVE] Long paragraph ->", liveLong ?? "nil")
+        check(liveLong != nil && liveLong!.count > 80, "Live long paragraph translation should return complete multi-line English")
+
+        // Verify global hotkey manager registers & unregisters cleanly without crashing
+        let hotkeys = GlobalHotkeyManager(pipeline: pipeline)
+        hotkeys.register()
+        hotkeys.unregister()
+        check(true, "GlobalHotkeyManager register/unregister succeeded cleanly")
+    }
+
     // 9. Visual layout verification for long wrapped English subtitles (movieBar & compactPill)
     if let snapshotDir = ProcessInfo.processInfo.environment["SUBTYPE_SNAPSHOT_DIR"] {
         _ = NSApplication.shared

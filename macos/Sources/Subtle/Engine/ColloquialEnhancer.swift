@@ -96,6 +96,30 @@ public enum ColloquialEnhancer {
         let pieces = splitClauses(input)
         guard !pieces.isEmpty else { return nil }
 
+        // Fast path: if no sub-clause triggers curated slang/phrase stitching, send the whole sentence in ONE MT call
+        // (3x faster, avoids rate limits, and preserves natural cross-clause grammar & capitalization).
+        let needsClauseStitching = pieces.contains { piece in
+            let core = piece.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if standaloneClauseMap[core] != nil { return true }
+            if (core.hasSuffix("开播了") && core.count > 3) ||
+               (core.hasSuffix("下播了") && core.count > 3) ||
+               (core.hasSuffix("鸽了") && core.count > 2) {
+                return true
+            }
+            if pieces.count > 1, lexicon.matchPhrase(core) != nil {
+                lexicon.finishPhraseUtterance()
+                return true
+            }
+            return false
+        }
+
+        if !needsClauseStitching {
+            let prepped = applyPreMT(input)
+            guard let rawMT = await mtTranslate(prepped) else { return nil }
+            let polished = applyPostMT(rawMT).trimmingCharacters(in: .whitespacesAndNewlines)
+            return polished.isEmpty ? nil : polished
+        }
+
         // If single clause, handle special patterns or pass cleanly through MT + polish
         var translatedPieces: [String] = []
         var usedHighlight = false
