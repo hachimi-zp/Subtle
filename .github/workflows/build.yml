@@ -1,11 +1,15 @@
-name: Build Subtle (Windows & macOS)
+name: Build & Release Subtle (Windows & macOS)
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -34,9 +38,20 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o dist/Subtle-Windows-x64
 
-      - name: Zip Windows portable package
+      - name: Add quick start guide & zip portable package
         shell: pwsh
-        run: Compress-Archive -Path dist/Subtle-Windows-x64/* -DestinationPath dist/Subtle-Windows-x64.zip -Force
+        run: |
+          $guide = @(
+            "Subtle · 潜幕 (Windows x64 便携版)",
+            "",
+            "1. 直接双击 Subtle.exe 即可使用（无需额外安装运行库）。",
+            "2. 关闭主窗口会自动缩小到右下角系统托盘，底部英文字幕照常陪伴。",
+            "3. 快捷键：Alt+Shift+C 复制当前英文字幕，Alt+Shift+V 直接粘贴上屏。",
+            "4. 在「设置 -> 时长与通用」可一键开启「开机自动启动」。",
+            "5. 在「设置 -> 翻译引擎」可配置 DeepSeek 或官方免费的智谱 GLM-4-Flash 开启母语级口语精翻。"
+          ) -join "`r`n"
+          Set-Content -Path "dist/Subtle-Windows-x64/使用说明.txt" -Value $guide -Encoding utf8
+          Compress-Archive -Path dist/Subtle-Windows-x64/* -DestinationPath dist/Subtle-Windows-x64.zip -Force
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -56,8 +71,8 @@ jobs:
           cd macos
           swift run SubtleSelfTest
 
-      - name: Package Subtle.app
-        run: ./scripts/build_mac_app.sh
+      - name: Package Subtle.app and DMG
+        run: BUILD_DMG=1 ./scripts/build_mac_app.sh
 
       - name: Zip Subtle.app
         run: |
@@ -68,4 +83,49 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Subtle-macOS-arm64
-          path: dist/Subtle-macOS-arm64.zip
+          path: |
+            dist/Subtle-macOS-arm64.dmg
+            dist/Subtle-macOS-arm64.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [ build-windows, build-macos ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Subtle-Windows-x64
+          path: release-assets
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Subtle-macOS-arm64
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Subtle 潜幕 ${{ github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            ## Subtle · 潜幕 `${{ github.ref_name }}`
+
+            **Subtle English subtitles as you type.** 给日常中文打字配上双语电影字幕。
+
+            ### 直接下载（无需登录 GitHub）
+            * **macOS（Apple Silicon）**：下载下方 `Subtle-macOS-arm64.dmg`，打开后将 **Subtle.app** 拖入「应用程序」文件夹即可。
+            * **Windows 10 / 11（64位）**：下载下方 `Subtle-Windows-x64.zip`，解压后直接双击 **`Subtle.exe`** 即可运行。
+
+            ### 本版本亮点
+            * **双端开机自动启动**：设置 → 时长与通用，一键开启静默陪伴。
+            * **轻上下文连贯翻译**：AI 精翻自动参考最近 2 句聊天上下文，解决省略主语翻不准问题。
+            * **更多国内高性价比 / 免费模型预设**：内置 DeepSeek、智谱 GLM-4-Flash（官方免费可用）、硅基流动、通义千问、Kimi、豆包、Ollama 等 10 种预设及一键直达拿 Key 入口。
+            * **静默「顺手借用」快捷键**：`⌥⇧C` / `Alt+Shift+C` 一键复制当前英文字幕，`⌥⇧V` / `Alt+Shift+V` 直接粘贴上屏。
+            * **Windows 多策略输入捕获加固**：在 UI Automation 基础上补齐 Win32 焦点控件读取兜底与防卡顿保护。
+          files: |
+            release-assets/Subtle-Windows-x64.zip
+            release-assets/Subtle-macOS-arm64.dmg
+            release-assets/Subtle-macOS-arm64.zip

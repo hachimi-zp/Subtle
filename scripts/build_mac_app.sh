@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MACOS_DIR="$ROOT_DIR/macos"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/Subtle.app"
+DMG_PATH="$DIST_DIR/Subtle-macOS-arm64.dmg"
 
 echo "==> 1. Generating macOS AppIcon.icns and Windows AppIcon.ico..."
 python3 "$ROOT_DIR/scripts/make_icon.py"
@@ -38,6 +39,17 @@ cp "$ROOT_DIR/shared/prompts.json" "$APP_BUNDLE/Contents/Resources/shared/"
 
 echo "==> 4. Ad-hoc signing Subtle.app..."
 codesign --force --deep --sign - --identifier "com.subtle.app" "$APP_BUNDLE"
+
+if [[ "${BUILD_DMG:-0}" == "1" ]]; then
+  echo "==> 5. Creating drag-to-Applications DMG..."
+  STAGE_DIR="$(mktemp -d)"
+  cp -R "$APP_BUNDLE" "$STAGE_DIR/Subtle.app"
+  ln -s /Applications "$STAGE_DIR/Applications"
+  rm -f "$DMG_PATH"
+  hdiutil create -volname "Subtle 潜幕" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_PATH"
+  rm -rf "$STAGE_DIR"
+  echo "    DMG created at: $DMG_PATH"
+fi
 
 echo "==> Done! App bundle created at:"
 echo "    $APP_BUNDLE"

@@ -20,8 +20,24 @@ public partial class SubtitleOverlayWindow : Window
     private const int WM_MOUSEACTIVATE = 0x0021;
     private const int MA_NOACTIVATE = 3;
 
+    private const int WM_HOTKEY = 0x0312;
+    private const uint MOD_ALT = 0x0001;
+    private const uint MOD_SHIFT = 0x0004;
+    private const uint MOD_NOREPEAT = 0x4000;
+    private const uint VK_C = 0x43;
+    private const uint VK_V = 0x56;
+    private const int HOTKEY_COPY_ID = 9101;
+    private const int HOTKEY_PASTE_ID = 9102;
+
+    private const byte KEY_CONTROL = 0x11;
+    private const byte KEY_SHIFT = 0x10;
+    private const byte KEY_MENU = 0x12;
+    private const byte KEY_V = 0x56;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
     private readonly TranslationPipeline _pipeline;
     private readonly AppSettings _settings;
+    private IntPtr _hwnd;
     private bool _lastVisible;
 
     public SubtitleOverlayWindow(TranslationPipeline pipeline, AppSettings settings)
@@ -31,6 +47,7 @@ public partial class SubtitleOverlayWindow : Window
         _settings = settings;
 
         _pipeline.StateChanged += OnPipelineStateChanged;
+        _pipeline.ToastChanged += OnToastChanged;
         _settings.PropertyChanged += OnSettingsChanged;
 
         RepositionOnActiveMonitor();
@@ -39,12 +56,26 @@ public partial class SubtitleOverlayWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-        SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        _hwnd = new WindowInteropHelper(this).Handle;
+        var exStyle = GetWindowLong(_hwnd, GWL_EXSTYLE);
+        SetWindowLong(_hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
 
-        var source = HwndSource.FromHwnd(hwnd);
+        var source = HwndSource.FromHwnd(_hwnd);
         source?.AddHook(WndProc);
+
+        // Register silent borrow hotkeys: Alt+Shift+C (copy) and Alt+Shift+V (paste English)
+        RegisterHotKey(_hwnd, HOTKEY_COPY_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_C);
+        RegisterHotKey(_hwnd, HOTKEY_PASTE_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_V);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (_hwnd != IntPtr.Zero)
+        {
+            UnregisterHotKey(_hwnd, HOTKEY_COPY_ID);
+            UnregisterHotKey(_hwnd, HOTKEY_PASTE_ID);
+        }
+        base.OnClosed(e);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -54,7 +85,62 @@ public partial class SubtitleOverlayWindow : Window
             handled = true;
             return (IntPtr)MA_NOACTIVATE;
         }
+        if (msg == WM_HOTKEY)
+        {
+            var id = wParam.ToInt32();
+            if (id == HOTKEY_COPY_ID || id == HOTKEY_PASTE_ID)
+            {
+                handled = true;
+                HandleBorrowHotkey(paste: id == HOTKEY_PASTE_ID);
+            }
+        }
         return IntPtr.Zero;
+    }
+
+    private void HandleBorrowHotkey(bool paste)
+    {
+        if (!_settings.EnableBorrowHotkeys) return;
+        var plain = _pipeline.CurrentPlainEnglish();
+        if (string.IsNullOrEmpty(plain)) return;
+
+        try
+        {
+            Clipboard.SetText(plain);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (!paste)
+        {
+            _pipeline.FlashActionToast("已复制 ✓");
+        }
+        else
+        {
+            _pipeline.FlashActionToast("已粘贴上屏 ✓");
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(75);
+                SendCtrlV();
+            });
+        }
+    }
+
+    private static void SendCtrlV()
+    {
+        // Release Alt/Shift first so Ctrl+V isn't altered by lingering modifiers
+        keybd_event(KEY_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        keybd_event(KEY_SHIFT, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        keybd_event(KEY_CONTROL, 0, 0, UIntPtr.Zero);
+        keybd_event(KEY_V, 0, 0, UIntPtr.Zero);
+        keybd_event(KEY_V, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        keybd_event(KEY_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+
+    private void OnToastChanged(string? _)
+    {
+        Dispatcher.BeginInvoke(() => RenderSubtitle(_pipeline.CurrentSubtitle, _pipeline.IsVisible));
     }
 
     private void OnSettingsChanged(object? sender, PropertyChangedEventArgs e)
@@ -119,7 +205,6 @@ public partial class SubtitleOverlayWindow : Window
         var noBox = bgAlpha < 0.45;
         var isCompact = _settings.DisplayStyle == DisplayStyle.CompactPill;
 
-        // Card styling
         var bgByte = (byte)Math.Round(bgAlpha * 255.0);
         CardBorder.Background = new SolidColorBrush(Color.FromArgb(bgByte, 20, 23, 28));
 
@@ -142,30 +227,38 @@ public partial class SubtitleOverlayWindow : Window
         CardBorder.Padding = isCompact ? new Thickness(18, 10, 18, 10) : new Thickness(22, 12, 22, 12);
         CardShadow.Opacity = 0.34 * bgAlpha;
 
-        // Strong readable cinema shadow when box background is transparent
         TextShadow.BlurRadius = noBox ? 5.5 : 2.0;
         TextShadow.Opacity = noBox ? 0.95 : 0.28;
         TextShadow.ShadowDepth = noBox ? 1.5 : 1.0;
 
-        // Chinese source line
-        SourceRow.Visibility = _settings.ShowChineseSource ? Visibility.Visible : Visibility.Collapsed;
+        var toast = _pipeline.ActionToast;
+        SourceRow.Visibility = (_settings.ShowChineseSource || !string.IsNullOrEmpty(toast)) ? Visibility.Visible : Visibility.Collapsed;
         SourceRow.HorizontalAlignment = isCompact ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        ChineseText.Visibility = _settings.ShowChineseSource ? Visibility.Visible : Visibility.Collapsed;
         ChineseText.Text = payload.SourceChinese;
         ChineseText.FontFamily = fontFamily;
         ChineseText.FontSize = Math.Max(11, fontSize * 0.68);
         ChineseText.TextAlignment = isCompact ? TextAlignment.Left : TextAlignment.Center;
         ChineseText.Foreground = new SolidColorBrush(Color.FromArgb((byte)(noBox ? 230 : 168), 255, 255, 255));
 
-        var showScene = _settings.EnableSceneAdaptation && payload.Tier != DisplayTier.Word && payload.Scene != SceneKind.General;
-        TierBadgeText.Text = showScene
-            ? $"{payload.Scene.ToChineseLabel()} {payload.Tier.BadgeText()}"
-            : payload.Tier.BadgeText();
-        TierBadgeText.Foreground = payload.IsAfterglow
-            ? new SolidColorBrush(Color.FromArgb(235, 255, 219, 122))
-            : new SolidColorBrush(Color.FromArgb(165, 255, 255, 255));
-        TierBadge.Visibility = isCompact ? Visibility.Collapsed : Visibility.Visible;
+        if (!string.IsNullOrEmpty(toast))
+        {
+            TierBadgeText.Text = toast;
+            TierBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(255, 219, 122));
+            TierBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            var showScene = _settings.EnableSceneAdaptation && payload.Tier != DisplayTier.Word && payload.Scene != SceneKind.General;
+            TierBadgeText.Text = showScene
+                ? $"{payload.Scene.ToChineseLabel()} {payload.Tier.BadgeText()}"
+                : payload.Tier.BadgeText();
+            TierBadgeText.Foreground = payload.IsAfterglow
+                ? new SolidColorBrush(Color.FromArgb(235, 255, 219, 122))
+                : new SolidColorBrush(Color.FromArgb(165, 255, 255, 255));
+            TierBadge.Visibility = isCompact ? Visibility.Collapsed : Visibility.Visible;
+        }
 
-        // Multi-line wrapped English subtitle with single-chunk warm-gold highlight
         EnglishText.Inlines.Clear();
         EnglishText.FontFamily = fontFamily;
         EnglishText.FontSize = isCompact ? Math.Max(14, fontSize * 0.92) : fontSize;
@@ -220,4 +313,15 @@ public partial class SubtitleOverlayWindow : Window
 
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 }

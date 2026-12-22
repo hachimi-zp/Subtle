@@ -31,7 +31,7 @@
                 <UniformGrid Columns="3">
                     <Button x:Name="NavAppearanceBtn" Content="外观与字体" BorderThickness="0" Padding="0,7"
                             FontSize="13" Click="NavAppearance_Click" />
-                    <Button x:Name="NavTimingBtn" Content="显示时长" BorderThickness="0" Padding="0,7"
+                    <Button x:Name="NavTimingBtn" Content="时长与通用" BorderThickness="0" Padding="0,7"
                             FontSize="13" Click="NavTiming_Click" />
                     <Button x:Name="NavEngineBtn" Content="翻译引擎" BorderThickness="0" Padding="0,7"
                             FontSize="13" Click="NavEngine_Click" />
@@ -154,7 +154,7 @@
                     </Border>
 
                     <TextBlock Text="触发灵敏度" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8" />
-                    <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14">
+                    <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,16">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,4">
                                 <TextBlock Text="停顿触发整句速度" FontSize="12.5" DockPanel.Dock="Left" />
@@ -164,6 +164,25 @@
                                     ValueChanged="PauseSlider_ValueChanged" />
                             <TextBlock Text="打字停顿达到该时间，或敲下句末标点 / 回车发送时，自动升级为完整英文句。"
                                        FontSize="11.5" Foreground="#6B7280" Margin="0,8,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="开机自启与顺手借用快捷键" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8" />
+                    <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14">
+                        <StackPanel>
+                            <CheckBox x:Name="LaunchAtLoginCheck"
+                                      Content="开机自动启动 Subtle（推荐 · 开机后静默运行在右下角托盘）"
+                                      Margin="0,0,0,10"
+                                      Checked="LaunchAtLoginCheck_Changed" Unchecked="LaunchAtLoginCheck_Changed" />
+
+                            <Separator Margin="0,2,0,10" />
+
+                            <CheckBox x:Name="BorrowHotkeysCheck"
+                                      Content="开启「顺手借用」静默快捷键（平时完全隐形，需要时秒用）"
+                                      Margin="0,0,0,6"
+                                      Checked="TimingControl_Changed" Unchecked="TimingControl_Changed" />
+                            <TextBlock Text="• Alt + Shift + C：一键复制当前底部英文字幕&#x0a;• Alt + Shift + V：直接把当前英文字幕粘贴上屏到输入框"
+                                       FontSize="11.5" Foreground="#6B7280" TextWrapping="Wrap" Margin="18,0,0,0" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -180,10 +199,12 @@
                     </Border>
 
                     <!-- L3 DeepSeek / AI -->
-                    <TextBlock Text="L3 AI 地道精翻（推荐 DeepSeek API）" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8" />
+                    <TextBlock Text="L3 AI 地道精翻（推荐 DeepSeek / 智谱免费模型）" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8" />
                     <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,16">
                         <StackPanel>
                             <CheckBox x:Name="EnableLlmCheck" Content="开启 AI 大模型地道精翻（口语 / 弹幕 / 职场 / 情绪全适配）"
+                                      Margin="0,0,0,8" Checked="EngineControl_Changed" Unchecked="EngineControl_Changed" />
+                            <CheckBox x:Name="ContextMemoryCheck" Content="轻上下文连贯翻译（自动参考最近 2 句，解决聊天省略主语）"
                                       Margin="0,0,0,10" Checked="EngineControl_Changed" Unchecked="EngineControl_Changed" />
 
                             <DockPanel Margin="0,0,0,10">
@@ -192,11 +213,12 @@
                             </DockPanel>
 
                             <DockPanel Margin="0,0,0,10">
-                                <TextBlock Text="两步开启：去官网创建 API Key → 粘贴下方点测试" FontSize="11" Foreground="#6B7280"
-                                           VerticalAlignment="Center" DockPanel.Dock="Left" />
-                                <Button Content="获取 DeepSeek Key ↗" DockPanel.Dock="Right"
+                                <Button x:Name="OpenPortalBtn" Content="去官网获取 Key ↗" DockPanel.Dock="Right"
                                         Background="Transparent" BorderThickness="0" Foreground="#2563EB" FontSize="11.5"
+                                        VerticalAlignment="Center" Margin="8,0,0,0"
                                         Click="OpenDeepSeekBtn_Click" />
+                                <TextBlock x:Name="PresetGuideText" FontSize="11" Foreground="#6B7280"
+                                           VerticalAlignment="Center" TextWrapping="Wrap" />
                             </DockPanel>
 
                             <DockPanel Margin="0,0,0,10">

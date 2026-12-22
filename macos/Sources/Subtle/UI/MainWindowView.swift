@@ -21,6 +21,7 @@ public struct MainWindowView: View {
     let pipeline: TranslationPipeline
     @ObservedObject var accessibility: AccessibilityHelper
     @ObservedObject var appleTranslator: AppleTranslator
+    @ObservedObject var launchAtLogin: LaunchAtLoginManager
     @ObservedObject var router: WindowRouter
 
     public init(
@@ -28,12 +29,14 @@ public struct MainWindowView: View {
         pipeline: TranslationPipeline,
         accessibility: AccessibilityHelper,
         appleTranslator: AppleTranslator,
+        launchAtLogin: LaunchAtLoginManager,
         router: WindowRouter
     ) {
         self.settings = settings
         self.pipeline = pipeline
         self.accessibility = accessibility
         self.appleTranslator = appleTranslator
+        self.launchAtLogin = launchAtLogin
         self.router = router
     }
 
@@ -62,6 +65,7 @@ public struct MainWindowView: View {
                 settings: settings,
                 pipeline: pipeline,
                 appleTranslator: appleTranslator,
+                launchAtLogin: launchAtLogin,
                 initialSection: router.preferredSettingsSection,
                 onClose: { router.showSettingsSheet = false }
             )

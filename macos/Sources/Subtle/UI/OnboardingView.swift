@@ -193,8 +193,8 @@ public struct OnboardingView: View {
                 guideRow(
                     icon: "wand.and.stars",
                     color: .purple,
-                    title: "想要地道精翻？推荐配 DeepSeek API",
-                    detail: "默认免费模式适合日常基础翻译；如果想把网络热词、弹幕梗、情绪语气翻出真正母语味，强烈建议在设置 →「翻译引擎」粘贴 DeepSeek API Key（极低成本，粘贴即可开启精翻）。"
+                    title: "想要地道精翻 & 顺手借用？",
+                    detail: "在设置 →「翻译引擎」可配 DeepSeek 或免费可用的智谱 GLM-4-Flash（自动带最近 2 句上下文）；看到特别好用的英文，按 ⌥⇧C 一键复制、按 ⌥⇧V 直接粘贴上屏。"
                 )
             }
         }

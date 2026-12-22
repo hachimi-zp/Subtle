@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Subtle.App.SystemHook;
 using Subtle.Core.Engine;
 using Subtle.Core.Models;
 
@@ -46,12 +47,16 @@ public partial class SettingsWindow : Window
         KeepPinnedCheck.IsChecked = _settings.KeepSubtitlePinned;
         DurationSlider.Value = _settings.DisplayDurationSeconds;
         PauseSlider.Value = _settings.PauseTriggerMs;
+        LaunchAtLoginCheck.IsChecked = LaunchAtLoginHelper.IsEnabled();
+        BorrowHotkeysCheck.IsChecked = _settings.EnableBorrowHotkeys;
 
         EnableLlmCheck.IsChecked = _settings.EnableLLML3;
+        ContextMemoryCheck.IsChecked = _settings.EnableContextMemory;
         PresetCombo.SelectedIndex = Array.IndexOf(_presets, _settings.LlmPreset);
         ApiKeyBox.Password = _settings.LlmApiKey;
         ModelBox.Text = _settings.LlmModel;
         BaseUrlBox.Text = _settings.LlmBaseUrl;
+        UpdatePresetGuide();
 
         FreeOnlineCheck.IsChecked = _settings.EnableFreeOnlineFallback;
         StopwordCheck.IsChecked = _settings.EnableStopwordFilter;
@@ -145,8 +150,15 @@ public partial class SettingsWindow : Window
         if (_loading) return;
         _settings.KeepSubtitlePinned = KeepPinnedCheck.IsChecked == true;
         _settings.PauseTriggerMs = PauseSlider.Value;
+        _settings.EnableBorrowHotkeys = BorrowHotkeysCheck.IsChecked == true;
         _pipeline.RefreshActiveDisplayTimer();
         UpdateLabels();
+    }
+
+    private void LaunchAtLoginCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        LaunchAtLoginHelper.SetEnabled(LaunchAtLoginCheck.IsChecked == true);
     }
 
     private void DurationSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -188,7 +200,16 @@ public partial class SettingsWindow : Window
         _loading = true;
         ModelBox.Text = _settings.LlmModel;
         BaseUrlBox.Text = _settings.LlmBaseUrl;
+        UpdatePresetGuide();
         _loading = false;
+    }
+
+    private void UpdatePresetGuide()
+    {
+        PresetGuideText.Text = _settings.LlmPreset.ShortGuideHint();
+        OpenPortalBtn.Visibility = _settings.LlmPreset.ApiKeyPortalUrl() is not null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void ApiKeyBox_PasswordChanged(object sender, RoutedEventArgs e)
@@ -205,6 +226,7 @@ public partial class SettingsWindow : Window
     {
         if (_loading) return;
         _settings.EnableLLML3 = EnableLlmCheck.IsChecked == true;
+        _settings.EnableContextMemory = ContextMemoryCheck.IsChecked == true;
         _settings.LlmModel = ModelBox.Text ?? "";
         _settings.LlmBaseUrl = BaseUrlBox.Text ?? "";
         _settings.EnableFreeOnlineFallback = FreeOnlineCheck.IsChecked == true;
@@ -242,9 +264,10 @@ public partial class SettingsWindow : Window
 
     private void OpenDeepSeekBtn_Click(object sender, RoutedEventArgs e)
     {
+        var url = _settings.LlmPreset.ApiKeyPortalUrl() ?? "https://platform.deepseek.com/api_keys";
         try
         {
-            Process.Start(new ProcessStartInfo("https://platform.deepseek.com/api_keys") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
         catch { }
     }

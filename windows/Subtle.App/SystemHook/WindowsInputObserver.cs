@@ -20,6 +20,11 @@ public sealed class WindowsInputObserver : IDisposable
     private const int WH_KEYBOARD_LL = 13;
     private const int WM_KEYDOWN = 0x0100;
     private const int WM_SYSKEYDOWN = 0x0104;
+    private const int WM_GETTEXT = 0x000D;
+    private const int WM_GETTEXTLENGTH = 0x000E;
+    private const int GWL_STYLE = -16;
+    private const int ES_PASSWORD = 0x0020;
+
     private const int VK_RETURN = 0x0D;
     private const int VK_SHIFT = 0x10;
     private const int VK_CONTROL = 0x11;
@@ -27,9 +32,30 @@ public sealed class WindowsInputObserver : IDisposable
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GUITHREADINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
+    }
+
     private readonly TranslationPipeline _pipeline;
     private readonly LowLevelKeyboardProc _hookCallback;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
+    private readonly SemaphoreSlim _readGate = new(1, 1);
 
     private IntPtr _hookId = IntPtr.Zero;
     private CancellationTokenSource? _coalesceCts;
@@ -72,6 +98,7 @@ public sealed class WindowsInputObserver : IDisposable
         if (_isDisposed) return;
         _isDisposed = true;
         Stop();
+        _readGate.Dispose();
     }
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -110,8 +137,11 @@ public sealed class WindowsInputObserver : IDisposable
             {
                 await Task.Delay(55, cts.Token);
                 if (cts.IsCancellationRequested) return;
-                var snap = ReadFocusedInput();
-                if (snap is not null) DispatchSnapshot(snap);
+                var snap = await ReadFocusedInputSerializedAsync(cts.Token);
+                if (snap is not null && !cts.IsCancellationRequested)
+                {
+                    DispatchSnapshot(snap);
+                }
             }
             catch (OperationCanceledException) { }
             catch { }
@@ -132,15 +162,15 @@ public sealed class WindowsInputObserver : IDisposable
         {
             try
             {
-                var preSnap = ReadFocusedInput();
+                var preSnap = await ReadFocusedInputSerializedAsync(cts.Token);
                 var candidate = !string.IsNullOrEmpty(preSnap?.Clause) ? preSnap!.Clause : candidateBeforeEnter;
                 var proc = preSnap?.ProcessName ?? procBefore;
                 var title = preSnap?.WindowTitle ?? titleBefore;
 
-                await Task.Delay(85, cts.Token);
+                await Task.Delay(90, cts.Token);
                 if (cts.IsCancellationRequested) return;
 
-                var after = ReadFocusedInput();
+                var after = await ReadFocusedInputSerializedAsync(cts.Token);
                 var cleared = after is null || string.IsNullOrEmpty(after.Clause);
                 var changedLine = after?.RawLine != _lastRawLine;
 
@@ -158,6 +188,22 @@ public sealed class WindowsInputObserver : IDisposable
             catch (OperationCanceledException) { }
             catch { }
         });
+    }
+
+    private async Task<FocusedSnapshot?> ReadFocusedInputSerializedAsync(CancellationToken ct)
+    {
+        if (!await _readGate.WaitAsync(150, ct))
+        {
+            return null;
+        }
+        try
+        {
+            return ReadFocusedInput();
+        }
+        finally
+        {
+            _readGate.Release();
+        }
     }
 
     private void DispatchSnapshot(FocusedSnapshot snap)
@@ -196,10 +242,9 @@ public sealed class WindowsInputObserver : IDisposable
         var hwnd = GetForegroundWindow();
         if (hwnd == IntPtr.Zero) return null;
 
-        GetWindowThreadProcessId(hwnd, out var pid);
+        var threadId = GetWindowThreadProcessId(hwnd, out var pid);
         if (pid == 0 || pid == _ownProcessId)
         {
-            // Skip observing Subtle's own window (Playground drives pipeline directly)
             return null;
         }
 
@@ -215,54 +260,108 @@ public sealed class WindowsInputObserver : IDisposable
         _ = GetWindowText(hwnd, titleSb, titleSb.Capacity);
         var windowTitle = titleSb.ToString();
 
+        // Strategy 1 & 2: UI Automation (Chrome, Edge, VS Code, Electron, Word, Notepad, modern WeChat/Feishu)
+        string? textWindow = null;
         try
         {
             var focused = AutomationElement.FocusedElement;
-            if (focused is null) return null;
+            if (focused is not null)
+            {
+                if (focused.Current.IsPassword)
+                {
+                    return new FocusedSnapshot("", "", true, processName, windowTitle);
+                }
 
-            if (focused.Current.IsPassword)
+                if (focused.TryGetCurrentPattern(TextPattern.Pattern, out var textPatObj) &&
+                    textPatObj is TextPattern textPattern)
+                {
+                    try
+                    {
+                        var selections = textPattern.GetSelection();
+                        if (selections is { Length: > 0 })
+                        {
+                            var caretRange = selections[0].Clone();
+                            caretRange.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -260);
+                            textWindow = caretRange.GetText(260);
+                        }
+                        else
+                        {
+                            var doc = textPattern.DocumentRange.GetText(2000);
+                            textWindow = doc.Length <= 260 ? doc : doc[^260..];
+                        }
+                    }
+                    catch { }
+                }
+
+                if (string.IsNullOrEmpty(textWindow) &&
+                    focused.TryGetCurrentPattern(ValuePattern.Pattern, out var valPatObj) &&
+                    valPatObj is ValuePattern valuePattern)
+                {
+                    var full = valuePattern.Current.Value ?? "";
+                    textWindow = full.Length <= 260 ? full : full[^260..];
+                }
+            }
+        }
+        catch { }
+
+        // Strategy 3: Native Win32 focused child HWND fallback (classic Win32 Edit/RichEdit, older chat clients)
+        if (string.IsNullOrEmpty(textWindow) && threadId != 0)
+        {
+            var (win32Text, isWin32Password) = ReadFocusedWin32Control(threadId);
+            if (isWin32Password)
             {
                 return new FocusedSnapshot("", "", true, processName, windowTitle);
             }
-
-            string? textWindow = null;
-
-            if (focused.TryGetCurrentPattern(TextPattern.Pattern, out var textPatObj) && textPatObj is TextPattern textPattern)
+            if (!string.IsNullOrEmpty(win32Text))
             {
-                try
-                {
-                    var selections = textPattern.GetSelection();
-                    if (selections is { Length: > 0 })
-                    {
-                        var caretRange = selections[0].Clone();
-                        caretRange.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -260);
-                        textWindow = caretRange.GetText(260);
-                    }
-                    else
-                    {
-                        var doc = textPattern.DocumentRange.GetText(2000);
-                        textWindow = doc.Length <= 260 ? doc : doc[^260..];
-                    }
-                }
-                catch { }
+                textWindow = win32Text.Length <= 260 ? win32Text : win32Text[^260..];
+            }
+        }
+
+        if (textWindow is null) return null;
+
+        var (rawLine, clause) = ExtractCurrentClause(textWindow);
+        return new FocusedSnapshot(clause, rawLine, false, processName, windowTitle);
+    }
+
+    private static (string? Text, bool IsPassword) ReadFocusedWin32Control(uint threadId)
+    {
+        try
+        {
+            var gti = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+            if (!GetGUIThreadInfo(threadId, ref gti) || gti.hwndFocus == IntPtr.Zero)
+            {
+                return (null, false);
             }
 
-            if (textWindow is null &&
-                focused.TryGetCurrentPattern(ValuePattern.Pattern, out var valPatObj) &&
-                valPatObj is ValuePattern valuePattern)
+            var style = GetWindowLong(gti.hwndFocus, GWL_STYLE);
+            if ((style & ES_PASSWORD) != 0)
             {
-                var full = valuePattern.Current.Value ?? "";
-                textWindow = full.Length <= 260 ? full : full[^260..];
+                return (null, true);
             }
 
-            if (textWindow is null) return null;
+            if (SendMessageTimeout(gti.hwndFocus, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, 0x0002, 120, out var lenPtr) == IntPtr.Zero)
+            {
+                return (null, false);
+            }
 
-            var (rawLine, clause) = ExtractCurrentClause(textWindow);
-            return new FocusedSnapshot(clause, rawLine, false, processName, windowTitle);
+            var len = (int)lenPtr;
+            if (len <= 0 || len > 16384)
+            {
+                return ("", false);
+            }
+
+            var sb = new StringBuilder(len + 2);
+            if (SendMessageTimeout(gti.hwndFocus, WM_GETTEXT, (IntPtr)(len + 1), sb, 0x0002, 120, out _) == IntPtr.Zero)
+            {
+                return (null, false);
+            }
+
+            return (sb.ToString(), false);
         }
         catch
         {
-            return null;
+            return (null, false);
         }
     }
 
@@ -327,4 +426,21 @@ public sealed class WindowsInputObserver : IDisposable
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam,
+        uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd, int msg, IntPtr wParam, StringBuilder lParam,
+        uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
 }

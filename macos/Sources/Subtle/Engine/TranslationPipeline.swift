@@ -8,6 +8,7 @@ public final class TranslationPipeline: ObservableObject {
     @Published public private(set) var activeScene: SceneKind = .general
     @Published public private(set) var activeAppName: String = ""
     @Published public private(set) var lastLLMError: String?
+    @Published public private(set) var actionToast: String?
 
     public let settings: AppSettings
     public let lexicon: LocalLexicon
@@ -19,10 +20,16 @@ public final class TranslationPipeline: ObservableObject {
     private var pauseTimerTask: Task<Void, Never>?
     private var sentenceTask: Task<Void, Never>?
     private var hideTimerTask: Task<Void, Never>?
+    private var toastTimerTask: Task<Void, Never>?
 
     private var lastProcessedClause: String = ""
     private var lastTranslatedSentence: String = ""
     private var isCommitInFlight: Bool = false
+
+    // Rolling light-context memory (last 2 turns within same app and within 3 minutes)
+    private var contextHistory: [ContextTurn] = []
+    private var contextAppKey: String = ""
+    private var contextLastUpdated: Date = .distantPast
 
     public init(
         settings: AppSettings,
@@ -168,10 +175,10 @@ public final class TranslationPipeline: ObservableObject {
         pauseTimerTask?.cancel()
         hideTimerTask?.cancel()
 
-        // 1. Curated colloquial phrase -> show immediately & advance silent rotation for next time
+        // If L1 curated phrase matched, hold it and record in light context memory
         if let phrase = lexicon.matchPhrase(clause) {
             sentenceTask?.cancel()
-            currentSubtitle = SubtitlePayload(
+            let payload = SubtitlePayload(
                 sourceChinese: phrase.chinese,
                 englishRaw: phrase.englishVariant,
                 tier: .phrase,
@@ -179,7 +186,9 @@ public final class TranslationPipeline: ObservableObject {
                 isAfterglow: true,
                 isStreaming: false
             )
+            currentSubtitle = payload
             isVisible = true
+            recordContextTurn(chinese: phrase.chinese, english: payload.segments.map(\.text).joined(), appKey: appBundleId ?? appName ?? "")
             lexicon.finishPhraseUtterance()
             lastProcessedClause = ""
             lastTranslatedSentence = clause
@@ -291,6 +300,52 @@ public final class TranslationPipeline: ObservableObject {
         isVisible = true
     }
 
+    public func currentPlainEnglish() -> String? {
+        guard isVisible, let payload = currentSubtitle else { return nil }
+        let plain = payload.segments.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        if plain.isEmpty || plain == "Translating…" { return nil }
+        return plain
+    }
+
+    public func flashActionToast(_ message: String) {
+        toastTimerTask?.cancel()
+        actionToast = message
+        toastTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.actionToast = nil
+        }
+    }
+
+    public func activeContextTurns(for appKey: String) -> [ContextTurn] {
+        guard settings.enableContextMemory else { return [] }
+        if appKey != contextAppKey || Date().timeIntervalSince(contextLastUpdated) > 180 {
+            return []
+        }
+        return contextHistory
+    }
+
+    public func recordContextTurn(chinese: String, english: String, appKey: String) {
+        let zh = chinese.trimmingCharacters(in: .whitespacesAndNewlines)
+        let en = english.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !zh.isEmpty, !en.isEmpty, !PrivacyShield.isSensitiveText(zh) else { return }
+
+        let now = Date()
+        if appKey != contextAppKey || now.timeIntervalSince(contextLastUpdated) > 180 {
+            contextHistory.removeAll()
+            contextAppKey = appKey
+        }
+        if contextHistory.last?.chinese == zh {
+            contextHistory[contextHistory.count - 1] = ContextTurn(chinese: zh, english: en)
+        } else {
+            contextHistory.append(ContextTurn(chinese: zh, english: en))
+            if contextHistory.count > 2 {
+                contextHistory.removeFirst(contextHistory.count - 2)
+            }
+        }
+        contextLastUpdated = now
+    }
+
     private func scheduleSentenceTranslation(
         clause: String,
         scene: SceneKind,
@@ -324,13 +379,16 @@ public final class TranslationPipeline: ObservableObject {
                     model: self.settings.llmModel,
                     apiKey: self.settings.llmAPIKey
                 )
+                let appKey = self.activeAppName
+                let ctxTurns = self.activeContextTurns(for: appKey)
                 do {
                     var receivedAny = false
                     var latest = ""
                     for try await partial in self.llmTranslator.streamTranslate(
                         text: cleanedSource,
                         scene: scene,
-                        config: config
+                        config: config,
+                        contextTurns: ctxTurns
                     ) {
                         if Task.isCancelled { return }
                         if !partial.isEmpty {
@@ -350,7 +408,7 @@ public final class TranslationPipeline: ObservableObject {
                     if receivedAny && !Task.isCancelled {
                         self.lastLLMError = nil
                         self.lastTranslatedSentence = clause
-                        self.currentSubtitle = SubtitlePayload(
+                        let finalPayload = SubtitlePayload(
                             sourceChinese: cleanedSource,
                             englishRaw: latest,
                             tier: .idiomaticSentence,
@@ -358,7 +416,13 @@ public final class TranslationPipeline: ObservableObject {
                             isAfterglow: isAfterglow,
                             isStreaming: false
                         )
+                        self.currentSubtitle = finalPayload
                         self.isVisible = true
+                        self.recordContextTurn(
+                            chinese: cleanedSource,
+                            english: finalPayload.segments.map(\.text).joined(),
+                            appKey: appKey
+                        )
                         self.scheduleIdleHide(after: self.settings.displayDurationSeconds)
                         return
                     }

@@ -172,6 +172,20 @@ private func runAllTests() async {
     pipeline.handleTypingUpdate(rawClause: "密码", appBundleId: "com.apple.Safari", appName: "Safari", isSecureField: true)
     check(!pipeline.isVisible, "Secure field hides subtitle immediately")
 
+    // 9. P1 Light Context Memory & Plain English Borrow Helper
+    pipeline.recordContextTurn(chinese: "康神开播了", english: "Kangshen is live!", appKey: "微信")
+    pipeline.recordContextTurn(chinese: "真的假的", english: "For real?", appKey: "微信")
+    let ctxSameApp = pipeline.activeContextTurns(for: "微信")
+    check(ctxSameApp.count == 2 && ctxSameApp[0].chinese == "康神开播了", "Context memory retains last 2 turns in same app")
+    check(pipeline.activeContextTurns(for: "飞书").isEmpty, "Context memory isolates across different apps")
+
+    let msgs = LLMTranslator.buildMessages(systemPrompt: "sys", text: "在哪看", contextTurns: ctxSameApp)
+    check(msgs.count == 6 && msgs.last?["content"] == "在哪看", "LLM messages include 2 prior turns + latest message")
+
+    pipeline.setPreviewPayload(SubtitlePayload(sourceChinese: "兜底", englishRaw: "I've [[got this covered]].", tier: .phrase, scene: .work))
+    check(pipeline.currentPlainEnglish() == "I've got this covered.", "Borrow helper strips [[highlight]] markers cleanly")
+    check(LLMPreset.zhipu.apiKeyPortalURL != nil && LLMPreset.siliconflow.apiKeyPortalURL != nil, "New presets expose API key URLs")
+
     // 9. Visual layout verification for long wrapped English subtitles (movieBar & compactPill)
     if let snapshotDir = ProcessInfo.processInfo.environment["SUBTYPE_SNAPSHOT_DIR"] {
         _ = NSApplication.shared

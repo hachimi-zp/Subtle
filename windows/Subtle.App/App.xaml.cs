@@ -103,6 +103,19 @@ public partial class App : Application
         menu.Items.Add("新手引导", null, (_, _) => Dispatcher.Invoke(OpenOnboarding));
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("预览底部字幕效果", null, (_, _) => Dispatcher.Invoke(() => Pipeline.ShowPreviewSample()));
+        menu.Items.Add("复制当前英文字幕 (Alt+Shift+C)", null, (_, _) => Dispatcher.Invoke(() =>
+        {
+            var en = Pipeline.CurrentPlainEnglish();
+            if (!string.IsNullOrEmpty(en))
+            {
+                try
+                {
+                    Clipboard.SetText(en);
+                    Pipeline.FlashActionToast("已复制 ✓");
+                }
+                catch { }
+            }
+        }));
         menu.Items.Add("隐藏当前字幕", null, (_, _) => Dispatcher.Invoke(() => Pipeline.HideImmediately()));
         menu.Items.Add(new WinForms.ToolStripSeparator());
 

@@ -14,16 +14,25 @@ public sealed class TranslationPipeline
     public bool IsVisible { get; private set; }
     public SceneKind ActiveScene { get; private set; } = SceneKind.General;
     public string? LastLlmError { get; private set; }
+    public string? ActionToast { get; private set; }
 
     public event Action<SubtitlePayload?, bool>? StateChanged;
+    public event Action<string?>? ToastChanged;
 
     private CancellationTokenSource? _pauseCts;
     private CancellationTokenSource? _sentenceCts;
     private CancellationTokenSource? _hideCts;
+    private CancellationTokenSource? _toastCts;
 
     private string _lastProcessedClause = "";
     private string _lastTranslatedSentence = "";
     private bool _isCommitInFlight;
+
+    private readonly List<ContextTurn> _contextHistory = new();
+    private readonly object _contextLock = new();
+    private string _contextAppKey = "";
+    private DateTimeOffset _contextLastUpdated = DateTimeOffset.MinValue;
+    private string _activeAppKey = "";
 
     public TranslationPipeline(
         AppSettings settings,
@@ -80,6 +89,7 @@ public sealed class TranslationPipeline
             ? SceneDetector.Detect(processName, windowTitle)
             : SceneKind.General;
         ActiveScene = scene;
+        _activeAppKey = processName ?? windowTitle ?? "";
 
         if (clause == _lastProcessedClause) return;
         _lastProcessedClause = clause;
@@ -132,6 +142,7 @@ public sealed class TranslationPipeline
             ? SceneDetector.Detect(processName, windowTitle)
             : SceneKind.General;
         ActiveScene = scene;
+        _activeAppKey = processName ?? windowTitle ?? "";
 
         _isCommitInFlight = true;
         CancelTimer(ref _pauseCts);
@@ -141,7 +152,9 @@ public sealed class TranslationPipeline
         if (phrase is not null)
         {
             CancelTimer(ref _sentenceCts);
-            Emit(SubtitlePayload.Create(phrase.Chinese, phrase.EnglishVariant, DisplayTier.Phrase, scene, isAfterglow: true), true);
+            var payload = SubtitlePayload.Create(phrase.Chinese, phrase.EnglishVariant, DisplayTier.Phrase, scene, isAfterglow: true);
+            Emit(payload, true);
+            RecordContextTurn(phrase.Chinese, string.Concat(payload.Segments.Select(s => s.Text)), processName ?? windowTitle ?? "");
             Lexicon.FinishPhraseUtterance();
             _lastProcessedClause = "";
             _lastTranslatedSentence = clause;
@@ -215,6 +228,80 @@ public sealed class TranslationPipeline
         ScheduleIdleHide(Settings.DisplayDurationSeconds);
     }
 
+    public string? CurrentPlainEnglish()
+    {
+        if (!IsVisible || CurrentSubtitle is null) return null;
+        var plain = string.Concat(CurrentSubtitle.Segments.Select(s => s.Text)).Trim();
+        if (string.IsNullOrEmpty(plain) || plain == "Translating…") return null;
+        return plain;
+    }
+
+    public void FlashActionToast(string message)
+    {
+        CancelTimer(ref _toastCts);
+        ActionToast = message;
+        ToastChanged?.Invoke(ActionToast);
+
+        var cts = new CancellationTokenSource();
+        _toastCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1400, cts.Token);
+                if (cts.IsCancellationRequested) return;
+                ActionToast = null;
+                ToastChanged?.Invoke(null);
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    public IReadOnlyList<ContextTurn> ActiveContextTurns(string appKey)
+    {
+        if (!Settings.EnableContextMemory) return Array.Empty<ContextTurn>();
+        lock (_contextLock)
+        {
+            if (appKey != _contextAppKey || (DateTimeOffset.UtcNow - _contextLastUpdated).TotalSeconds > 180)
+            {
+                return Array.Empty<ContextTurn>();
+            }
+            return _contextHistory.ToList();
+        }
+    }
+
+    public void RecordContextTurn(string chinese, string english, string appKey)
+    {
+        var zh = (chinese ?? "").Trim();
+        var en = (english ?? "").Trim();
+        if (string.IsNullOrEmpty(zh) || string.IsNullOrEmpty(en) || PrivacyShield.IsSensitiveText(zh))
+        {
+            return;
+        }
+        lock (_contextLock)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (appKey != _contextAppKey || (now - _contextLastUpdated).TotalSeconds > 180)
+            {
+                _contextHistory.Clear();
+                _contextAppKey = appKey;
+            }
+            if (_contextHistory.Count > 0 && _contextHistory[^1].Chinese == zh)
+            {
+                _contextHistory[^1] = new ContextTurn(zh, en);
+            }
+            else
+            {
+                _contextHistory.Add(new ContextTurn(zh, en));
+                while (_contextHistory.Count > 2)
+                {
+                    _contextHistory.RemoveAt(0);
+                }
+            }
+            _contextLastUpdated = now;
+        }
+    }
+
     private void ScheduleSentenceTranslation(string clause, SceneKind scene, int delayMs, bool isAfterglow)
     {
         CancelTimer(ref _pauseCts);
@@ -249,11 +336,13 @@ public sealed class TranslationPipeline
         if (Settings.IsLlmConfigured)
         {
             var config = new LLMConfig(Settings.LlmBaseUrl, Settings.LlmModel, Settings.LlmApiKey);
+            var appKey = _activeAppKey;
+            var ctxTurns = ActiveContextTurns(appKey);
             try
             {
                 var receivedAny = false;
                 var latest = "";
-                await foreach (var partial in LlmTranslator.StreamTranslateAsync(cleanedSource, scene, config, ct))
+                await foreach (var partial in LlmTranslator.StreamTranslateAsync(cleanedSource, scene, config, ctxTurns, ct))
                 {
                     if (ct.IsCancellationRequested) return;
                     if (!string.IsNullOrEmpty(partial))
@@ -267,7 +356,9 @@ public sealed class TranslationPipeline
                 {
                     LastLlmError = null;
                     _lastTranslatedSentence = clause;
-                    Emit(SubtitlePayload.Create(cleanedSource, latest, DisplayTier.IdiomaticSentence, scene, isAfterglow, isStreaming: false), true);
+                    var finalPayload = SubtitlePayload.Create(cleanedSource, latest, DisplayTier.IdiomaticSentence, scene, isAfterglow, isStreaming: false);
+                    Emit(finalPayload, true);
+                    RecordContextTurn(cleanedSource, string.Concat(finalPayload.Segments.Select(s => s.Text)), appKey);
                     ScheduleIdleHide(Settings.DisplayDurationSeconds);
                     return;
                 }

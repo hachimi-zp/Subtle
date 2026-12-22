@@ -22,7 +22,9 @@ final class AppController {
     let llmTranslator: LLMTranslator
     let pipeline: TranslationPipeline
     let accessibility: AccessibilityHelper
+    let launchAtLogin: LaunchAtLoginManager
     let inputObserver: InputObserver
+    let hotkeyManager: GlobalHotkeyManager
     let subtitlePanel: SubtitlePanelController
     let router: WindowRouter
 
@@ -53,7 +55,9 @@ final class AppController {
             llmTranslator: llmTranslator
         )
         let accessibility = AccessibilityHelper()
+        let launchAtLogin = LaunchAtLoginManager()
         let inputObserver = InputObserver(pipeline: pipeline, accessibility: accessibility)
+        let hotkeyManager = GlobalHotkeyManager(pipeline: pipeline)
         let subtitlePanel = SubtitlePanelController(pipeline: pipeline, settings: settings)
         let router = WindowRouter()
 
@@ -64,11 +68,14 @@ final class AppController {
         self.llmTranslator = llmTranslator
         self.pipeline = pipeline
         self.accessibility = accessibility
+        self.launchAtLogin = launchAtLogin
         self.inputObserver = inputObserver
+        self.hotkeyManager = hotkeyManager
         self.subtitlePanel = subtitlePanel
         self.router = router
 
         inputObserver.start()
+        hotkeyManager.register()
     }
 
     func openMainWindow() {
@@ -83,6 +90,7 @@ final class AppController {
             pipeline: pipeline,
             accessibility: accessibility,
             appleTranslator: appleTranslator,
+            launchAtLogin: launchAtLogin,
             router: router
         )
         let hosting = NSHostingController(rootView: contentView)
@@ -167,6 +175,14 @@ struct SubtleApp: App {
 
             Button("预览底部字幕效果") {
                 AppController.shared.pipeline.showPreviewSample()
+            }
+
+            Button("复制当前英文字幕 (⌥⇧C)") {
+                if let en = AppController.shared.pipeline.currentPlainEnglish() {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(en, forType: .string)
+                    AppController.shared.pipeline.flashActionToast("已复制 ✓")
+                }
             }
 
             Button("隐藏当前字幕") {

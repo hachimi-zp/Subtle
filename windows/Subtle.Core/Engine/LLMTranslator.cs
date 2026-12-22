@@ -7,6 +7,8 @@ using Subtle.Core.Models;
 
 namespace Subtle.Core.Engine;
 
+public sealed record ContextTurn(string Chinese, string English);
+
 public sealed record LLMConfig(string BaseUrl, string Model, string ApiKey);
 
 internal sealed class PromptsFile
@@ -31,7 +33,7 @@ public sealed class LLMTranslator
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
 
         _systemBase =
-            "You are a native English subtitle localizer for a Chinese speaker passively absorbing authentic, living English while typing. Translate the Chinese input into ONE single, crisp, genuinely idiomatic English line that a native speaker would actually write in that exact context. Rules: 1) Output ONLY the English line—no explanations, no quotes, no alternatives. 2) Localize Chinese slang, internet banter, interjections, and livestream phrasing naturally instead of literally. 3) Wrap at most ONE standout idiomatic phrase or word (1-5 words) in double square brackets like [[get back to you]].";
+            "You are a native English subtitle localizer for a Chinese speaker passively absorbing authentic, living English while typing. Translate ONLY the latest Chinese user message into ONE single, crisp, genuinely idiomatic English line that a native speaker would actually write in that exact context. Rules: 1) Output ONLY the English line for the latest message—no explanations, no quotes, no alternatives. 2) If prior conversation turns are provided, use them strictly for pronoun, subject, and tone continuity—never re-translate earlier turns. 3) Localize Chinese slang, internet banter, interjections, and livestream phrasing naturally instead of literally. 4) Wrap at most ONE standout idiomatic phrase or word (1-5 words) in double square brackets like [[get back to you]].";
 
         _sceneDirectives = new Dictionary<SceneKind, string>
         {
@@ -62,6 +64,36 @@ public sealed class LLMTranslator
         }
     }
 
+    public static List<Dictionary<string, string>> BuildMessages(
+        string systemPrompt,
+        string text,
+        IReadOnlyList<ContextTurn>? contextTurns)
+    {
+        var messages = new List<Dictionary<string, string>>
+        {
+            new() { ["role"] = "system", ["content"] = systemPrompt }
+        };
+        if (contextTurns is { Count: > 0 })
+        {
+            var start = Math.Max(0, contextTurns.Count - 2);
+            for (var i = start; i < contextTurns.Count; i++)
+            {
+                messages.Add(new() { ["role"] = "user", ["content"] = contextTurns[i].Chinese });
+                messages.Add(new() { ["role"] = "assistant", ["content"] = contextTurns[i].English });
+            }
+        }
+        messages.Add(new() { ["role"] = "user", ["content"] = text });
+        return messages;
+    }
+
+    private static string MakeCacheKey(string text, SceneKind scene, IReadOnlyList<ContextTurn>? contextTurns)
+    {
+        var ctxSig = contextTurns is { Count: > 0 }
+            ? string.Join("|", contextTurns.TakeLast(2).Select(t => t.Chinese))
+            : "";
+        return $"{scene.ToApiKey()}::{ctxSig}::{text}";
+    }
+
     private string BuildEndpointUrl(string baseUrl)
     {
         var trimmed = (baseUrl ?? "").Trim().TrimEnd('/');
@@ -87,9 +119,10 @@ public sealed class LLMTranslator
         string text,
         SceneKind scene,
         LLMConfig config,
+        IReadOnlyList<ContextTurn>? contextTurns = null,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var cacheKey = $"{scene.ToApiKey()}::{text}";
+        var cacheKey = MakeCacheKey(text, scene, contextTurns);
         string? cached = null;
         lock (_cacheLock)
         {
@@ -102,17 +135,14 @@ public sealed class LLMTranslator
         }
 
         var endpoint = BuildEndpointUrl(config.BaseUrl);
+        var messages = BuildMessages(BuildSystemPrompt(scene), text, contextTurns);
         var payload = new
         {
             model = config.Model.Trim(),
             temperature = 0.35,
             max_tokens = 220,
             stream = true,
-            messages = new[]
-            {
-                new { role = "system", content = BuildSystemPrompt(scene) },
-                new { role = "user", content = text }
-            }
+            messages
         };
 
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
@@ -185,7 +215,7 @@ public sealed class LLMTranslator
     public async Task<string> TestConnectionAsync(LLMConfig config, CancellationToken ct = default)
     {
         var latest = "";
-        await foreach (var partial in StreamTranslateAsync("康神开播了，真的假的？我去，真开播了！", SceneKind.Casual, config, ct))
+        await foreach (var partial in StreamTranslateAsync("康神开播了，真的假的？我去，真开播了！", SceneKind.Casual, config, null, ct))
         {
             latest = partial;
         }

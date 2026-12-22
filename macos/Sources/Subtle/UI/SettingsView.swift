@@ -12,7 +12,7 @@ private enum SettingsSection: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .appearance: return "外观与字体"
-        case .timing: return "显示时长"
+        case .timing: return "时长与通用"
         case .engine: return "翻译引擎"
         }
     }
@@ -30,6 +30,7 @@ public struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var pipeline: TranslationPipeline
     @ObservedObject var appleTranslator: AppleTranslator
+    @ObservedObject var launchAtLogin: LaunchAtLoginManager
     let onClose: () -> Void
 
     @State private var selectedSection: SettingsSection = .appearance
@@ -42,12 +43,14 @@ public struct SettingsView: View {
         settings: AppSettings,
         pipeline: TranslationPipeline,
         appleTranslator: AppleTranslator,
+        launchAtLogin: LaunchAtLoginManager,
         initialSection: Int = 0,
         onClose: @escaping () -> Void
     ) {
         self.settings = settings
         self.pipeline = pipeline
         self.appleTranslator = appleTranslator
+        self.launchAtLogin = launchAtLogin
         self._selectedSection = State(initialValue: SettingsSection(rawValue: initialSection) ?? .appearance)
         self.onClose = onClose
     }
@@ -319,6 +322,26 @@ public struct SettingsView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
+
+                settingsCard(title: "开机自启与顺手借用快捷键", icon: "command") {
+                    Toggle("开机自动启动 Subtle（推荐 · 每天静默陪伴无需手动打开）", isOn: Binding(
+                        get: { launchAtLogin.isEnabled },
+                        set: { launchAtLogin.setEnabled($0) }
+                    ))
+                    if !launchAtLogin.statusNote.isEmpty {
+                        Text(launchAtLogin.statusNote)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Divider()
+
+                    Toggle("开启「顺手借用」静默快捷键（平时完全隐形，需要时秒用）", isOn: $settings.enableBorrowHotkeys)
+                    Text("• ⌥⇧C（Option + Shift + C）：一键复制当前底部英文字幕\n• ⌥⇧V（Option + Shift + V）：直接把当前英文字幕粘贴上屏到输入框")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(20)
         }
@@ -355,8 +378,9 @@ public struct SettingsView: View {
                         )
                 )
 
-                settingsCard(title: "L3 AI 地道精翻（推荐 DeepSeek API）", icon: "wand.and.stars") {
+                settingsCard(title: "L3 AI 地道精翻（推荐 DeepSeek / 智谱免费模型）", icon: "wand.and.stars") {
                     Toggle("开启 AI 大模型地道精翻（口语 / 弹幕 / 职场 / 情绪语气全适配）", isOn: $settings.enableLLML3)
+                    Toggle("轻上下文连贯翻译（自动参考最近 2 句，解决聊天省略主语）", isOn: $settings.enableContextMemory)
 
                     Picker("服务商预设", selection: $settings.llmPreset) {
                         ForEach(LLMPreset.allCases) { preset in
@@ -364,19 +388,21 @@ public struct SettingsView: View {
                         }
                     }
 
-                    if settings.llmPreset == .deepseek {
-                        HStack(spacing: 8) {
-                            Text("两步开启：1. 去官网创建 API Key 复制 → 2. 粘贴到下方并点「测试连接」")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("获取 DeepSeek Key ↗") {
-                                if let url = URL(string: "https://platform.deepseek.com/api_keys") {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(settings.llmPreset.shortGuideHint)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        if let portal = settings.llmPreset.apiKeyPortalURL {
+                            Button("去官网获取 Key ↗") {
+                                if let url = URL(string: portal) {
                                     NSWorkspace.shared.open(url)
                                 }
                             }
                             .buttonStyle(.link)
                             .font(.system(size: 11.5, weight: .medium))
+                            .fixedSize()
                         }
                     }
 
@@ -387,10 +413,6 @@ public struct SettingsView: View {
                             SecureField("粘贴你的 API Key（仅保存在本机）", text: $settings.llmAPIKey)
                                 .textFieldStyle(.roundedBorder)
                         }
-                    } else {
-                        Text("Ollama 为纯本地运行，无需填写 API Key（确保本机已启动 Ollama 服务）。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
                     }
 
                     HStack {

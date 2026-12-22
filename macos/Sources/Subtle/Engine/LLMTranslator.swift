@@ -5,6 +5,16 @@ private struct PromptsFile: Decodable {
     let sceneDirectives: [String: String]
 }
 
+public struct ContextTurn: Equatable, Sendable {
+    public let chinese: String
+    public let english: String
+
+    public init(chinese: String, english: String) {
+        self.chinese = chinese
+        self.english = english
+    }
+}
+
 public struct LLMConfig: Sendable {
     public let baseURL: String
     public let model: String
@@ -42,7 +52,7 @@ public final class LLMTranslator: @unchecked Sendable {
 
     public init(promptsURL: URL?) {
         var base = """
-        You are a bilingual movie subtitle engine for a Chinese speaker passively absorbing natural English while typing. Translate the user's Chinese input into ONE single, short, genuinely idiomatic English line that a native speaker would actually type in that exact situation. Rules: 1) Output ONLY the English translation—no explanations, no quotes, no alternatives. 2) Wrap the single most useful idiomatic phrase (2-5 words max, or 1 standout word) in double square brackets like [[get back to you]]. Wrap at most ONE chunk. 3) Keep it concise, natural, and free of stiff Chinglish.
+        You are a native English subtitle localizer for a Chinese speaker passively absorbing authentic, living English while typing. Translate ONLY the latest Chinese user message into ONE single, crisp, genuinely idiomatic English line that a native speaker would actually write in that exact context. Rules: 1) Output ONLY the English line for the latest message—no explanations, no quotes, no alternatives. 2) If prior conversation turns are provided, use them strictly for pronoun/subject/tone continuity—never re-translate earlier turns. 3) Localize Chinese slang, interjections, and banter naturally instead of literally. 4) Wrap at most ONE standout idiomatic phrase (1-5 words) in double square brackets like [[get back to you]].
         """
         var directives: [SceneKind: String] = [
             .casual: "Context: Casual chat with a friend. Use relaxed, spoken, short everyday English.",
@@ -66,15 +76,36 @@ public final class LLMTranslator: @unchecked Sendable {
         self.sceneDirectives = directives
     }
 
-    public func cachedTranslation(for text: String, scene: SceneKind) -> String? {
-        let key = "\(scene.rawValue)::\(text)"
+    public static func buildMessages(
+        systemPrompt: String,
+        text: String,
+        contextTurns: [ContextTurn]
+    ) -> [[String: String]] {
+        var messages: [[String: String]] = [
+            ["role": "system", "content": systemPrompt]
+        ]
+        for turn in contextTurns.suffix(2) {
+            messages.append(["role": "user", "content": turn.chinese])
+            messages.append(["role": "assistant", "content": turn.english])
+        }
+        messages.append(["role": "user", "content": text])
+        return messages
+    }
+
+    private func makeCacheKey(text: String, scene: SceneKind, contextTurns: [ContextTurn]) -> String {
+        let ctxSig = contextTurns.suffix(2).map(\.chinese).joined(separator: "|")
+        return "\(scene.rawValue)::\(ctxSig)::\(text)"
+    }
+
+    public func cachedTranslation(for text: String, scene: SceneKind, contextTurns: [ContextTurn] = []) -> String? {
+        let key = makeCacheKey(text: text, scene: scene, contextTurns: contextTurns)
         cacheLock.lock()
         defer { cacheLock.unlock() }
         return cache[key]
     }
 
-    private func saveCache(text: String, scene: SceneKind, result: String) {
-        let key = "\(scene.rawValue)::\(text)"
+    private func saveCache(text: String, scene: SceneKind, contextTurns: [ContextTurn], result: String) {
+        let key = makeCacheKey(text: text, scene: scene, contextTurns: contextTurns)
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if cache.count > 250 {
@@ -105,12 +136,13 @@ public final class LLMTranslator: @unchecked Sendable {
     public func streamTranslate(
         text: String,
         scene: SceneKind,
-        config: LLMConfig
+        config: LLMConfig,
+        contextTurns: [ContextTurn] = []
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    if let cached = self.cachedTranslation(for: text, scene: scene) {
+                    if let cached = self.cachedTranslation(for: text, scene: scene, contextTurns: contextTurns) {
                         continuation.yield(cached)
                         continuation.finish()
                         return
@@ -119,22 +151,25 @@ public final class LLMTranslator: @unchecked Sendable {
                     let url = try self.endpointURL(from: config.baseURL)
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
-                    request.timeoutInterval = 15
+                    request.timeoutInterval = 18
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !key.isEmpty {
                         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
                     }
 
+                    let messages = Self.buildMessages(
+                        systemPrompt: self.buildSystemPrompt(scene: scene),
+                        text: text,
+                        contextTurns: contextTurns
+                    )
+
                     let payload: [String: Any] = [
                         "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
                         "temperature": 0.35,
                         "max_tokens": 220,
                         "stream": true,
-                        "messages": [
-                            ["role": "system", "content": self.buildSystemPrompt(scene: scene)],
-                            ["role": "user", "content": text]
-                        ]
+                        "messages": messages
                     ]
                     request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -180,7 +215,7 @@ public final class LLMTranslator: @unchecked Sendable {
                         .first?
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if !finalText.isEmpty {
-                        self.saveCache(text: text, scene: scene, result: finalText)
+                        self.saveCache(text: text, scene: scene, contextTurns: contextTurns, result: finalText)
                     }
                     continuation.finish()
                 } catch {
@@ -195,7 +230,12 @@ public final class LLMTranslator: @unchecked Sendable {
 
     public func testConnection(config: LLMConfig) async throws -> String {
         var latest = ""
-        for try await chunk in streamTranslate(text: "这件事我来兜底", scene: .work, config: config) {
+        for try await chunk in streamTranslate(
+            text: "康神开播了，真的假的？我去，真开播了！",
+            scene: .casual,
+            config: config,
+            contextTurns: []
+        ) {
             latest = chunk
         }
         guard !latest.isEmpty else {

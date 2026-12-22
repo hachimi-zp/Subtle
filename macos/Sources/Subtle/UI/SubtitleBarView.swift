@@ -183,15 +183,19 @@ public struct SubtitleBarView: View {
     @ViewBuilder
     private func tierPill(payload: SubtitlePayload, bgAlpha: Double) -> some View {
         HStack(spacing: 4) {
-            if settings.enableSceneAdaptation && payload.tier != .word && payload.scene != .general {
-                Text(payload.scene.chineseLabel)
+            if let toast = pipeline.actionToast {
+                Text(toast)
+            } else {
+                if settings.enableSceneAdaptation && payload.tier != .word && payload.scene != .general {
+                    Text(payload.scene.chineseLabel)
+                }
+                Text(payload.tier.badgeText)
             }
-            Text(payload.tier.badgeText)
         }
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(
-            payload.isAfterglow
-                ? Color(red: 1.0, green: 0.86, blue: 0.48).opacity(0.92)
+            (pipeline.actionToast != nil || payload.isAfterglow)
+                ? Color(red: 1.0, green: 0.86, blue: 0.48).opacity(0.95)
                 : Color.white.opacity(0.60)
         )
         .padding(.horizontal, 6)

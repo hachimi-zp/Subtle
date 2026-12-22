@@ -74,8 +74,11 @@ public enum SubtitleFontStyle: String, Codable, CaseIterable, Identifiable, Send
 
 public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     case deepseek
-    case qwen
     case zhipu
+    case siliconflow
+    case qwen
+    case kimi
+    case doubao
     case openai
     case gemini
     case ollama
@@ -85,12 +88,15 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .deepseek: return "DeepSeek（性价比高）"
+        case .deepseek: return "DeepSeek（精翻推荐 · 极低成本）"
+        case .zhipu: return "智谱 GLM-4-Flash（官方免费可用）"
+        case .siliconflow: return "硅基流动 SiliconFlow（有免费额度）"
         case .qwen: return "通义千问 Qwen"
-        case .zhipu: return "智谱 GLM"
+        case .kimi: return "月之暗面 Kimi"
+        case .doubao: return "字节豆包 Doubao"
         case .openai: return "OpenAI"
         case .gemini: return "Google Gemini"
-        case .ollama: return "Ollama（纯本地免费）"
+        case .ollama: return "Ollama（纯本地免费，无需 Key）"
         case .custom: return "自定义 OpenAI 兼容接口"
         }
     }
@@ -98,8 +104,11 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     public var defaultBaseURL: String {
         switch self {
         case .deepseek: return "https://api.deepseek.com/v1"
-        case .qwen: return "https://dashscope.aliyuncs.com/compatible-mode/v1"
         case .zhipu: return "https://open.bigmodel.cn/api/paas/v4"
+        case .siliconflow: return "https://api.siliconflow.cn/v1"
+        case .qwen: return "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        case .kimi: return "https://api.moonshot.cn/v1"
+        case .doubao: return "https://ark.cn-beijing.volces.com/api/v3"
         case .openai: return "https://api.openai.com/v1"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai"
         case .ollama: return "http://127.0.0.1:11434/v1"
@@ -110,12 +119,40 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     public var defaultModel: String {
         switch self {
         case .deepseek: return "deepseek-chat"
-        case .qwen: return "qwen-turbo"
         case .zhipu: return "glm-4-flash"
+        case .siliconflow: return "Qwen/Qwen2.5-7B-Instruct"
+        case .qwen: return "qwen-turbo"
+        case .kimi: return "moonshot-v1-8k"
+        case .doubao: return "doubao-1-5-lite-32k-250115"
         case .openai: return "gpt-4o-mini"
         case .gemini: return "gemini-2.5-flash"
         case .ollama: return "qwen2.5:3b"
         case .custom: return ""
+        }
+    }
+
+    public var apiKeyPortalURL: String? {
+        switch self {
+        case .deepseek: return "https://platform.deepseek.com/api_keys"
+        case .zhipu: return "https://open.bigmodel.cn/usercenter/apikeys"
+        case .siliconflow: return "https://cloud.siliconflow.cn/account/ak"
+        case .qwen: return "https://bailian.console.aliyun.com/?apiKey=1"
+        case .kimi: return "https://platform.moonshot.cn/console/api-keys"
+        case .doubao: return "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"
+        case .openai: return "https://platform.openai.com/api-keys"
+        case .gemini: return "https://aistudio.google.com/apikey"
+        case .ollama, .custom: return nil
+        }
+    }
+
+    public var shortGuideHint: String {
+        switch self {
+        case .deepseek: return "推荐首选：登录后点「创建 API key」复制，粘贴到下方点测试即可（日常打字每月仅几毛钱）。"
+        case .zhipu: return "零成本入门：注册智谱开放平台，glm-4-flash 免费可用，复制 API Key 粘贴到下方即可。"
+        case .siliconflow: return "注册送免费额度：打开硅基流动控制台创建密钥，复制粘贴到下方点测试。"
+        case .ollama: return "纯本地离线运行，无需 API Key（确保本机已安装并启动 Ollama 且拉取了对应模型）。"
+        case .custom: return "填写任意兼容 OpenAI Chat Completions 协议的接口地址、模型名和密钥。"
+        default: return "点击右侧直达官网创建 API Key，复制到下方输入框后点击「测试连接并启用」。"
         }
     }
 
@@ -140,6 +177,8 @@ public final class AppSettings: ObservableObject {
         static let pauseTriggerMs = "subtype.pauseTriggerMs"
         static let enableStopwordFilter = "subtype.enableStopwordFilter"
         static let enableSceneAdaptation = "subtype.enableSceneAdaptation"
+        static let enableContextMemory = "subtype.enableContextMemory"
+        static let enableBorrowHotkeys = "subtype.enableBorrowHotkeys"
         static let showChineseSource = "subtype.showChineseSource"
         static let enableAppleOfflineL2 = "subtype.enableAppleOfflineL2"
         static let enableFreeOnlineFallback = "subtype.enableFreeOnlineFallback"
@@ -170,19 +209,15 @@ public final class AppSettings: ObservableObject {
     @Published public var fontSize: Double {
         didSet { defaults.set(fontSize, forKey: Key.fontSize) }
     }
-    /// Background opacity of the subtitle box itself (0.0 = pure floating text, 1.0 = solid dark bar).
     @Published public var boxOpacity: Double {
         didSet { defaults.set(boxOpacity, forKey: Key.boxOpacity) }
     }
-    /// Overall opacity of the subtitle overlay.
     @Published public var opacity: Double {
         didSet { defaults.set(opacity, forKey: Key.opacity) }
     }
-    /// How long (in seconds) the subtitle stays visible before fading out (2s ~ 30s, default 6s).
     @Published public var displayDurationSeconds: Double {
         didSet { defaults.set(displayDurationSeconds, forKey: Key.displayDurationSeconds) }
     }
-    /// When true, the subtitle stays visible until the next text arrives or the user hides/pauses.
     @Published public var keepSubtitlePinned: Bool {
         didSet { defaults.set(keepSubtitlePinned, forKey: Key.keepSubtitlePinned) }
     }
@@ -194,6 +229,14 @@ public final class AppSettings: ObservableObject {
     }
     @Published public var enableSceneAdaptation: Bool {
         didSet { defaults.set(enableSceneAdaptation, forKey: Key.enableSceneAdaptation) }
+    }
+    /// When true, L3 AI includes the last 2 turns from the same app for natural pronoun/context continuity.
+    @Published public var enableContextMemory: Bool {
+        didSet { defaults.set(enableContextMemory, forKey: Key.enableContextMemory) }
+    }
+    /// When true, Option+Shift+C copies the current English subtitle and Option+Shift+V pastes it directly.
+    @Published public var enableBorrowHotkeys: Bool {
+        didSet { defaults.set(enableBorrowHotkeys, forKey: Key.enableBorrowHotkeys) }
     }
     @Published public var showChineseSource: Bool {
         didSet { defaults.set(showChineseSource, forKey: Key.showChineseSource) }
@@ -251,6 +294,8 @@ public final class AppSettings: ObservableObject {
         self.pauseTriggerMs = defaults.object(forKey: Key.pauseTriggerMs) as? Double ?? 750
         self.enableStopwordFilter = defaults.object(forKey: Key.enableStopwordFilter) as? Bool ?? true
         self.enableSceneAdaptation = defaults.object(forKey: Key.enableSceneAdaptation) as? Bool ?? true
+        self.enableContextMemory = defaults.object(forKey: Key.enableContextMemory) as? Bool ?? true
+        self.enableBorrowHotkeys = defaults.object(forKey: Key.enableBorrowHotkeys) as? Bool ?? true
         self.showChineseSource = defaults.object(forKey: Key.showChineseSource) as? Bool ?? true
         self.enableAppleOfflineL2 = defaults.object(forKey: Key.enableAppleOfflineL2) as? Bool ?? true
         self.enableFreeOnlineFallback = defaults.object(forKey: Key.enableFreeOnlineFallback) as? Bool ?? true

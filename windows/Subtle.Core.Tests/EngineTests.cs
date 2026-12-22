@@ -135,10 +135,42 @@ public sealed class EngineTests
             Assert.Equal(0.2, s2.BoxOpacity, 2);
             Assert.Equal(SubtitleFontStyle.Georgia, s2.FontStyle);
             Assert.True(s2.HasCompletedOnboarding);
+            Assert.True(s2.EnableContextMemory);
+            Assert.True(s2.EnableBorrowHotkeys);
         }
         finally
         {
             if (File.Exists(tmpFile)) File.Delete(tmpFile);
         }
+    }
+
+    [Fact]
+    public void ContextMemoryBorrowHelperAndPresetsWork()
+    {
+        var shared = ResolveSharedDir();
+        var settings = new AppSettings { EnableFreeOnlineFallback = false, EnableLLML3 = false };
+        var lexicon = new LocalLexicon();
+        lexicon.Load(null, Path.Combine(shared, "phrases.json"), null);
+        var pipeline = new TranslationPipeline(settings, lexicon, new AppSceneDetector(null));
+
+        pipeline.RecordContextTurn("康神开播了", "Kangshen is live!", "WeChat.exe");
+        pipeline.RecordContextTurn("真的假的", "For real?", "WeChat.exe");
+        var sameApp = pipeline.ActiveContextTurns("WeChat.exe");
+        Assert.Equal(2, sameApp.Count);
+        Assert.Empty(pipeline.ActiveContextTurns("Feishu.exe"));
+
+        var msgs = LLMTranslator.BuildMessages("sys", "在哪看", sameApp);
+        Assert.Equal(6, msgs.Count);
+        Assert.Equal("在哪看", msgs[^1]["content"]);
+
+        pipeline.ShowPreviewSample();
+        var plain = pipeline.CurrentPlainEnglish();
+        Assert.NotNull(plain);
+        Assert.DoesNotContain("[[", plain!);
+
+        Assert.NotNull(LLMPreset.Zhipu.ApiKeyPortalUrl());
+        Assert.NotNull(LLMPreset.SiliconFlow.ApiKeyPortalUrl());
+        Assert.NotNull(LLMPreset.Kimi.ApiKeyPortalUrl());
+        Assert.NotNull(LLMPreset.Doubao.ApiKeyPortalUrl());
     }
 }
