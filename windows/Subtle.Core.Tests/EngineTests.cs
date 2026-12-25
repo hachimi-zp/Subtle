@@ -219,11 +219,57 @@ public sealed class EngineTests
             Assert.Equal(DisplayTier.Saved, pipeline.CurrentSubtitle?.Tier);
             pipeline.HandleTypingUpdate("先同步一下进度吧", "Feishu.exe", "飞书", isPasswordField: false, bypassWhitelist: true);
             Assert.Equal(DisplayTier.Saved, pipeline.CurrentSubtitle?.Tier);
+
+            // Strict loopback check: block spoofed hostnames even when Ollama preset is selected
+            settings.LlmPreset = LLMPreset.Ollama;
+            settings.LlmBaseUrl = "http://127.0.0.1:11434/v1";
+            Assert.True(settings.IsLocalLoopbackLlm);
+            settings.LlmBaseUrl = "http://localhost:11434/v1";
+            Assert.True(settings.IsLocalLoopbackLlm);
+            settings.LlmBaseUrl = "https://localhost.evil.com/v1";
+            Assert.False(settings.IsLocalLoopbackLlm);
+            settings.LlmBaseUrl = "https://evil.com/127.0.0.1";
+            Assert.False(settings.IsLocalLoopbackLlm);
         }
         finally
         {
             if (File.Exists(tmpSettings)) File.Delete(tmpSettings);
             if (File.Exists(tmpVault)) File.Delete(tmpVault);
         }
+    }
+
+    [Fact]
+    public async Task PipelineHandlesConcurrentTypingAndCommitsSafely()
+    {
+        var shared = ResolveSharedDir();
+        var settings = new AppSettings
+        {
+            LocalOnlyMode = true,
+            EnableFreeOnlineFallback = false,
+            EnableLLML3 = false,
+            KeepSubtitlePinned = false,
+            DisplayDurationSeconds = 2.0
+        };
+        var lexicon = new LocalLexicon();
+        lexicon.Load(null, Path.Combine(shared, "phrases.json"), Path.Combine(shared, "stopwords.json"));
+        var pipeline = new TranslationPipeline(settings, lexicon, new AppSceneDetector(null));
+
+        var tasks = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                pipeline.HandleTypingUpdate("没问题", "WeChat.exe", "微信", isPasswordField: false, bypassWhitelist: true);
+                pipeline.HandleCommitOrSend("这件事我来兜底", "Feishu.exe", "飞书", bypassWhitelist: true);
+                _ = pipeline.CurrentPlainEnglish();
+                if (i % 5 == 0)
+                {
+                    pipeline.HideImmediately();
+                }
+            }
+        }));
+
+        await Task.WhenAll(tasks);
+        pipeline.HideImmediately();
+        Assert.False(pipeline.IsVisible);
     }
 }

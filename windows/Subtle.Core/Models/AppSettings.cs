@@ -259,8 +259,9 @@ public sealed class AppSettings : INotifyPropertyChanged
     {
         get
         {
-            var lower = (LlmBaseUrl ?? "").Trim().ToLowerInvariant();
-            return LlmPreset == LLMPreset.Ollama || lower.Contains("127.0.0.1") || lower.Contains("localhost");
+            var raw = (LlmBaseUrl ?? "").Trim();
+            if (string.IsNullOrEmpty(raw)) return false;
+            return Uri.TryCreate(raw, UriKind.Absolute, out var uri) && uri.IsLoopback;
         }
     }
 

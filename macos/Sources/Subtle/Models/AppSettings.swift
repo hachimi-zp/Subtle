@@ -310,8 +310,10 @@ public final class AppSettings: ObservableObject {
     }
 
     public var isLocalLoopbackLLM: Bool {
-        let lower = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return llmPreset == .ollama || lower.contains("127.0.0.1") || lower.contains("localhost")
+        let raw = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let host = URL(string: raw)?.host?.lowercased() else { return false }
+        let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return cleanHost == "localhost" || cleanHost == "127.0.0.1" || cleanHost == "::1"
     }
 
     public var isLLMConfigured: Bool {

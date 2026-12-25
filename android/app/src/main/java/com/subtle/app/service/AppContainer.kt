@@ -66,6 +66,7 @@ class AppContainer private constructor(val appContext: Context) {
         settings.addListener {
             saveSettingsToPrefs()
             if (!settings.isEnabled) {
+                pipeline.clearContextHistory()
                 pipeline.hideImmediately()
             } else {
                 pipeline.refreshActiveDisplayTimer()

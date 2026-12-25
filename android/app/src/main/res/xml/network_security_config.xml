@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Enforce HTTPS globally for all remote translation and AI API endpoints -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Allow cleartext HTTP only for on-device loopback servers (e.g. local Ollama) -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

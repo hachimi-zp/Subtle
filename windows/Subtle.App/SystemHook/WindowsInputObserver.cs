@@ -58,6 +58,7 @@ public sealed class WindowsInputObserver : IDisposable
     private readonly LowLevelKeyboardProc _hookCallback;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private readonly SemaphoreSlim _readGate = new(1, 1);
+    private readonly object _stateLock = new();
 
     private IntPtr _hookId = IntPtr.Zero;
     private CancellationTokenSource? _coalesceCts;
@@ -92,8 +93,11 @@ public sealed class WindowsInputObserver : IDisposable
             UnhookWindowsHookEx(_hookId);
             _hookId = IntPtr.Zero;
         }
-        Cancel(ref _coalesceCts);
-        Cancel(ref _enterCts);
+        lock (_stateLock)
+        {
+            CancelLocked(ref _coalesceCts);
+            CancelLocked(ref _enterCts);
+        }
     }
 
     public void Dispose()
@@ -117,7 +121,10 @@ public sealed class WindowsInputObserver : IDisposable
             {
                 if (vkCode == VK_BACK || vkCode == VK_DELETE)
                 {
-                    _lastDeleteKeyTime = DateTimeOffset.UtcNow;
+                    lock (_stateLock)
+                    {
+                        _lastDeleteKeyTime = DateTimeOffset.UtcNow;
+                    }
                 }
                 if (vkCode == VK_RETURN && !shiftDown)
                 {
@@ -134,18 +141,23 @@ public sealed class WindowsInputObserver : IDisposable
 
     private void ScheduleCoalescedRead()
     {
-        Cancel(ref _coalesceCts);
-        var cts = new CancellationTokenSource();
-        _coalesceCts = cts;
+        CancellationToken token;
+        lock (_stateLock)
+        {
+            CancelLocked(ref _coalesceCts);
+            var cts = new CancellationTokenSource();
+            token = cts.Token;
+            _coalesceCts = cts;
+        }
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(38, cts.Token);
-                if (cts.IsCancellationRequested) return;
-                var snap = await ReadFocusedInputSerializedAsync(cts.Token);
-                if (snap is not null && !cts.IsCancellationRequested)
+                await Task.Delay(38, token);
+                if (token.IsCancellationRequested) return;
+                var snap = await ReadFocusedInputSerializedAsync(token);
+                if (snap is not null && !token.IsCancellationRequested)
                 {
                     DispatchSnapshot(snap);
                 }
@@ -157,35 +169,52 @@ public sealed class WindowsInputObserver : IDisposable
 
     private void ScheduleEnterCheck()
     {
-        var candidateBeforeEnter = _lastNonEmptyClause;
-        var procBefore = _lastProcessName;
-        var titleBefore = _lastWindowTitle;
+        string candidateBeforeEnter;
+        string? procBefore;
+        string? titleBefore;
+        string rawLineBefore;
+        CancellationToken token;
 
-        Cancel(ref _enterCts);
-        var cts = new CancellationTokenSource();
-        _enterCts = cts;
+        lock (_stateLock)
+        {
+            candidateBeforeEnter = _lastNonEmptyClause;
+            procBefore = _lastProcessName;
+            titleBefore = _lastWindowTitle;
+            rawLineBefore = _lastRawLine;
+            CancelLocked(ref _enterCts);
+            var cts = new CancellationTokenSource();
+            token = cts.Token;
+            _enterCts = cts;
+        }
 
         _ = Task.Run(async () =>
         {
             try
             {
-                var preSnap = await ReadFocusedInputSerializedAsync(cts.Token);
+                var preSnap = await ReadFocusedInputSerializedAsync(token);
                 var candidate = !string.IsNullOrEmpty(preSnap?.Clause) ? preSnap!.Clause : candidateBeforeEnter;
                 var proc = preSnap?.ProcessName ?? procBefore;
                 var title = preSnap?.WindowTitle ?? titleBefore;
+                var baselineRawLine = preSnap?.RawLine ?? rawLineBefore;
 
-                await Task.Delay(65, cts.Token);
-                if (cts.IsCancellationRequested) return;
+                await Task.Delay(65, token);
+                if (token.IsCancellationRequested) return;
 
-                var after = await ReadFocusedInputSerializedAsync(cts.Token);
+                var after = await ReadFocusedInputSerializedAsync(token);
+                var sameWindow = after is null || IsSameWindow(proc, title, after.ProcessName, after.WindowTitle);
                 var cleared = after is null || string.IsNullOrEmpty(after.Clause);
-                var changedLine = after?.RawLine != _lastRawLine;
+                var changedLine = after is not null && after.RawLine != baselineRawLine;
 
-                if (!string.IsNullOrEmpty(candidate) && (cleared || changedLine))
+                if (!string.IsNullOrEmpty(candidate) && sameWindow && (cleared || changedLine))
                 {
+                    lock (_stateLock)
+                    {
+                        _lastNonEmptyClause = "";
+                        _lastRawLine = after?.RawLine ?? "";
+                        _lastProcessName = after?.ProcessName ?? proc;
+                        _lastWindowTitle = after?.WindowTitle ?? title;
+                    }
                     _pipeline.HandleCommitOrSend(candidate, proc, title);
-                    _lastNonEmptyClause = "";
-                    _lastRawLine = after?.RawLine ?? "";
                 }
                 else if (after is not null)
                 {
@@ -215,42 +244,64 @@ public sealed class WindowsInputObserver : IDisposable
 
     private void DispatchSnapshot(FocusedSnapshot snap)
     {
-        _lastProcessName = snap.ProcessName;
-        _lastWindowTitle = snap.WindowTitle;
+        string? commitCandidate = null;
+        var treatAsPassword = false;
 
-        if (snap.IsPasswordField)
+        lock (_stateLock)
         {
-            _lastNonEmptyClause = "";
-            _lastRawLine = "";
+            var sameWindow = IsSameWindow(_lastProcessName, _lastWindowTitle, snap.ProcessName, snap.WindowTitle);
+            _lastProcessName = snap.ProcessName;
+            _lastWindowTitle = snap.WindowTitle;
+
+            if (snap.IsPasswordField)
+            {
+                _lastNonEmptyClause = "";
+                _lastRawLine = "";
+                treatAsPassword = true;
+            }
+            else if (string.IsNullOrEmpty(snap.Clause) && !string.IsNullOrEmpty(_lastNonEmptyClause))
+            {
+                var committed = _lastNonEmptyClause;
+                var wasRecentDelete = (DateTimeOffset.UtcNow - _lastDeleteKeyTime).TotalMilliseconds < 450;
+                // Only treat an emptied box as "Send" when still in the same window/app
+                var isLikelySend = sameWindow && !wasRecentDelete && PrivacyShield.ChineseCharacterCount(committed) >= 2;
+                _lastNonEmptyClause = "";
+                _lastRawLine = "";
+                if (isLikelySend)
+                {
+                    commitCandidate = committed;
+                }
+            }
+            else if (!string.IsNullOrEmpty(snap.Clause))
+            {
+                _lastNonEmptyClause = snap.Clause;
+                _lastRawLine = snap.RawLine;
+            }
+        }
+
+        if (treatAsPassword)
+        {
             _pipeline.HandleTypingUpdate("", snap.ProcessName, snap.WindowTitle, isPasswordField: true);
             return;
         }
 
-        if (string.IsNullOrEmpty(snap.Clause) && !string.IsNullOrEmpty(_lastNonEmptyClause))
+        if (commitCandidate is not null)
         {
-            var committed = _lastNonEmptyClause;
-            var wasRecentDelete = (DateTimeOffset.UtcNow - _lastDeleteKeyTime).TotalMilliseconds < 450;
-            var isLikelySend = !wasRecentDelete && PrivacyShield.ChineseCharacterCount(committed) >= 2;
-            _lastNonEmptyClause = "";
-            _lastRawLine = "";
-            if (isLikelySend)
-            {
-                _pipeline.HandleCommitOrSend(committed, snap.ProcessName, snap.WindowTitle);
-            }
-            else
-            {
-                _pipeline.HandleTypingUpdate("", snap.ProcessName, snap.WindowTitle, isPasswordField: false);
-            }
+            _pipeline.HandleCommitOrSend(commitCandidate, snap.ProcessName, snap.WindowTitle);
             return;
         }
 
-        if (!string.IsNullOrEmpty(snap.Clause))
-        {
-            _lastNonEmptyClause = snap.Clause;
-            _lastRawLine = snap.RawLine;
-        }
-
         _pipeline.HandleTypingUpdate(snap.Clause, snap.ProcessName, snap.WindowTitle, isPasswordField: false);
+    }
+
+    private static bool IsSameWindow(string? prevProc, string? prevTitle, string? currProc, string? currTitle)
+    {
+        if (string.IsNullOrEmpty(prevProc) || string.IsNullOrEmpty(currProc))
+        {
+            return false;
+        }
+        return string.Equals(prevProc, currProc, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(prevTitle ?? "", currTitle ?? "", StringComparison.Ordinal);
     }
 
     private FocusedSnapshot? ReadFocusedInput()
@@ -410,12 +461,13 @@ public sealed class WindowsInputObserver : IDisposable
         return (line, clause);
     }
 
-    private static void Cancel(ref CancellationTokenSource? cts)
+    private static void CancelLocked(ref CancellationTokenSource? cts)
     {
         if (cts is null) return;
-        try { cts.Cancel(); } catch { }
-        try { cts.Dispose(); } catch { }
+        var prev = cts;
         cts = null;
+        try { prev.Cancel(); } catch { }
+        try { prev.Dispose(); } catch { }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]

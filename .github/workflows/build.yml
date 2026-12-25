@@ -33,6 +33,25 @@ jobs:
       - name: Run Android Core Unit Tests
         run: gradle -p android testDebugUnitTest --stacktrace
 
+      - name: Configure Android Release Signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/subtle-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+            echo "SUBTLE_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "SUBTLE_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "SUBTLE_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "SUBTLE_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Configured persistent Android release keystore from GitHub Secrets."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 (or related signing secrets) not configured; falling back to ephemeral debug signing. Configure secrets to enable seamless in-place APK upgrades."
+          fi
+
       - name: Build Signed Release APK
         run: |
           gradle -p android assembleRelease --stacktrace
@@ -80,7 +99,7 @@ jobs:
             "",
             "1. 直接双击 Subtle.exe 即可使用（无需额外安装运行库）。",
             "2. 关闭主窗口会自动缩小到右下角系统托盘，底部英文字幕照常陪伴。",
-            "3. 快捷键：Alt+Shift+C 复制当前英文字幕，Alt+Shift+V 直接粘贴上屏。",
+            "3. 快捷键：Alt+Shift+C 复制当前英文字幕，Alt+Shift+V 直接粘贴上屏，Alt+Shift+S 一句收藏到表达库。",
             "4. 在「设置 -> 时长与通用」可一键开启「开机自动启动」。",
             "5. 在「设置 -> 翻译引擎」可配置 DeepSeek 或官方免费的智谱 GLM-4-Flash 开启母语级口语精翻。"
           ) -join "`r`n"

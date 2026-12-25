@@ -1,6 +1,7 @@
 package com.subtle.app.model
 
 import org.json.JSONObject
+import java.net.URI
 
 enum class SceneKind(val apiKey: String, val chineseLabel: String) {
     CASUAL("casual", "口语"),
@@ -348,8 +349,14 @@ class AppSettings {
 
     val isLocalLoopbackLlm: Boolean
         get() {
-            val lower = llmBaseUrl.trim().lowercase()
-            return lower.contains("127.0.0.1") || lower.contains("localhost")
+            val raw = llmBaseUrl.trim()
+            if (raw.isEmpty()) return false
+            val host = try {
+                URI(raw).host?.lowercase()?.trim('[', ']')
+            } catch (_: Exception) {
+                null
+            }
+            return host == "localhost" || host == "127.0.0.1" || host == "::1"
         }
 
     val isWeeklyReviewDue: Boolean

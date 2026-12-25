@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using Subtle.App.SystemHook;
@@ -45,6 +46,7 @@ public partial class App : Application
         var llmTranslator = new LLMTranslator(sharedDir is not null ? Path.Combine(sharedDir, "prompts.json") : null);
 
         Pipeline = new TranslationPipeline(Settings, Lexicon, sceneDetector, new FreeOnlineTranslator(), llmTranslator);
+        Settings.PropertyChanged += OnSettingsPropertyChanged;
 
         _overlayWindow = new SubtitleOverlayWindow(Pipeline, Settings);
         _overlayWindow.Show();
@@ -156,8 +158,33 @@ public partial class App : Application
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowMainWindow);
     }
 
+    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(AppSettings.IsEnabled)) return;
+        if (!Settings.IsEnabled)
+        {
+            Pipeline.ClearContextHistory();
+            Pipeline.HideImmediately();
+        }
+        else
+        {
+            Pipeline.RefreshActiveDisplayTimer();
+        }
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_toggleMenuItem is not null)
+            {
+                _toggleMenuItem.Text = Settings.IsEnabled ? "暂停字幕显示" : "恢复字幕显示";
+            }
+        });
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        if (Settings is not null)
+        {
+            Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        }
         _inputObserver?.Dispose();
         if (_trayIcon is not null)
         {

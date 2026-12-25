@@ -188,6 +188,13 @@ private func runAllTests() async {
 
     // 10. P0 & P1 Upgrade Tests: Local-only default, Context Purge, App Whitelist, IME Anti-Flicker, Personal Vault & Weekly Review
     check(reloadedSettings.localOnlyMode == true, "Brand-new settings default to localOnlyMode = true")
+    reloadedSettings.llmPreset = .ollama
+    reloadedSettings.llmBaseURL = "http://127.0.0.1:11434/v1"
+    check(reloadedSettings.isLocalLoopbackLLM == true, "Loopback 127.0.0.1 URL is recognized as local")
+    reloadedSettings.llmBaseURL = "https://localhost.evil.com/v1"
+    check(reloadedSettings.isLocalLoopbackLLM == false, "Spoofed localhost subdomain must not bypass localOnlyMode")
+    reloadedSettings.llmBaseURL = "https://evil.com/127.0.0.1"
+    check(reloadedSettings.isLocalLoopbackLLM == false, "Loopback IP in URL path must not bypass localOnlyMode")
     check(detector.isAllowed(bundleId: "com.tencent.xinWeChat", appName: "微信", useWhitelist: true, whitelistEntries: ["WeChat", "Feishu"]) == true, "Whitelist allows WeChat")
     check(detector.isAllowed(bundleId: "com.apple.Safari", appName: "Safari", useWhitelist: true, whitelistEntries: ["WeChat", "Feishu"]) == false, "Whitelist blocks Safari")
     check(detector.isAllowed(bundleId: "com.1password.1password", appName: "1Password", useWhitelist: true, whitelistEntries: ["1Password"]) == false, "Privacy blacklist always overrides whitelist")

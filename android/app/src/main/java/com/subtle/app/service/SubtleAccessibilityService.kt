@@ -6,11 +6,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
 import com.subtle.app.engine.PrivacyShield
 
 class SubtleAccessibilityService : AccessibilityService() {
@@ -36,7 +38,12 @@ class SubtleAccessibilityService : AccessibilityService() {
         container.overlayController.refreshNow()
         refreshImePackages()
         try {
-            registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         } catch (_: Exception) {
         }
     }
@@ -68,6 +75,7 @@ class SubtleAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 if (container.sceneDetector.isLauncher(pkg)) {
                     lastNonEmptyClause = ""
+                    lastTypingPackage = ""
                     container.pipeline.handleHomeOrScreenOff()
                 } else if (!container.sceneDetector.isAllowed(
                         pkg,
@@ -76,8 +84,12 @@ class SubtleAccessibilityService : AccessibilityService() {
                     )
                 ) {
                     lastNonEmptyClause = ""
+                    lastTypingPackage = ""
                     container.pipeline.clearContextHistory()
                     container.pipeline.hideImmediately()
+                } else if (lastTypingPackage.isNotEmpty() && pkg != lastTypingPackage) {
+                    // Switching to a different app clears any stale unsent draft from the previous app
+                    lastNonEmptyClause = ""
                 }
             }
 
@@ -97,17 +109,26 @@ class SubtleAccessibilityService : AccessibilityService() {
         container: AppContainer
     ) {
         val node = event.source
-        if (event.isPassword || node?.isPassword == true) {
-            lastNonEmptyClause = ""
-            container.pipeline.handleTypingUpdate("", pkg, isPasswordField = true)
+        if (node != null) {
+            try {
+                if (event.isPassword || node.isPassword) {
+                    lastNonEmptyClause = ""
+                    container.pipeline.handleTypingUpdate("", pkg, isPasswordField = true)
+                    return
+                }
+                if (!isEditableInputNode(node, event.className)) return
+                val rawText = extractNodeTextWithoutHint(node)
+                val clause = extractActiveClause(rawText, node.textSelectionEnd)
+                processInputClause(clause, pkg, event, container)
+            } finally {
+                recycleCompat(node)
+            }
             return
         }
 
-        if (node != null) {
-            if (!isEditableInputNode(node, event.className)) return
-            val rawText = extractNodeTextWithoutHint(node)
-            val clause = extractActiveClause(rawText, node.textSelectionEnd)
-            processInputClause(clause, pkg, event, container)
+        if (event.isPassword) {
+            lastNonEmptyClause = ""
+            container.pipeline.handleTypingUpdate("", pkg, isPasswordField = true)
             return
         }
 
@@ -135,19 +156,36 @@ class SubtleAccessibilityService : AccessibilityService() {
         container: AppContainer
     ) {
         val node = event.source ?: return
-        if (event.isPassword || node.isPassword) {
-            lastNonEmptyClause = ""
-            container.pipeline.handleTypingUpdate("", pkg, isPasswordField = true)
-            return
+        try {
+            if (event.isPassword || node.isPassword) {
+                lastNonEmptyClause = ""
+                container.pipeline.handleTypingUpdate("", pkg, isPasswordField = true)
+                return
+            }
+            if (!isEditableInputNode(node, event.className)) return
+            val rawText = extractNodeTextWithoutHint(node)
+            val clause = extractActiveClause(rawText, node.textSelectionEnd)
+            if (clause.isNotEmpty()) {
+                lastNonEmptyClause = clause
+                lastTypingPackage = pkg
+                lastTypingTimestampMs = System.currentTimeMillis()
+                container.pipeline.handleTypingUpdate(clause, pkg, isPasswordField = false)
+            } else {
+                // Focusing an empty input box must reset stale draft text so it isn't misread as Send
+                lastNonEmptyClause = ""
+            }
+        } finally {
+            recycleCompat(node)
         }
-        if (!isEditableInputNode(node, event.className)) return
-        val rawText = extractNodeTextWithoutHint(node)
-        val clause = extractActiveClause(rawText, node.textSelectionEnd)
-        if (clause.isNotEmpty()) {
-            lastNonEmptyClause = clause
-            lastTypingPackage = pkg
-            lastTypingTimestampMs = System.currentTimeMillis()
-            container.pipeline.handleTypingUpdate(clause, pkg, isPasswordField = false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun recycleCompat(node: AccessibilityNodeInfo) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                node.recycle()
+            } catch (_: Exception) {
+            }
         }
     }
 

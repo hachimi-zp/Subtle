@@ -11,30 +11,57 @@ public sealed class TranslationPipeline
     public LLMTranslator LlmTranslator { get; }
     public PersonalVault Vault { get; }
 
-    public SubtitlePayload? CurrentSubtitle { get; private set; }
-    public bool IsVisible { get; private set; }
-    public SceneKind ActiveScene { get; private set; } = SceneKind.General;
-    public string? LastLlmError { get; private set; }
-    public string? ActionToast { get; private set; }
+    public SubtitlePayload? CurrentSubtitle
+    {
+        get { lock (_stateLock) return _currentSubtitle; }
+    }
+
+    public bool IsVisible
+    {
+        get { lock (_stateLock) return _isVisible; }
+    }
+
+    public SceneKind ActiveScene
+    {
+        get { lock (_stateLock) return _activeScene; }
+    }
+
+    public string? LastLlmError
+    {
+        get { lock (_stateLock) return _lastLlmError; }
+    }
+
+    public string? ActionToast
+    {
+        get { lock (_stateLock) return _actionToast; }
+    }
 
     public event Action<SubtitlePayload?, bool>? StateChanged;
     public event Action<string?>? ToastChanged;
+
+    private readonly object _stateLock = new();
+    private SubtitlePayload? _currentSubtitle;
+    private bool _isVisible;
+    private SceneKind _activeScene = SceneKind.General;
+    private string? _lastLlmError;
+    private string? _actionToast;
 
     private CancellationTokenSource? _pauseCts;
     private CancellationTokenSource? _sentenceCts;
     private CancellationTokenSource? _hideCts;
     private CancellationTokenSource? _toastCts;
+    private long _sentenceGeneration;
 
     private string _lastProcessedClause = "";
     private string _lastTranslatedSentence = "";
     private string? _lastRecalledVaultId;
     private bool _isCommitInFlight;
+    private string _activeAppKey = "";
 
     private readonly List<ContextTurn> _contextHistory = new();
     private readonly object _contextLock = new();
     private string _contextAppKey = "";
     private DateTimeOffset _contextLastUpdated = DateTimeOffset.MinValue;
-    private string _activeAppKey = "";
 
     public TranslationPipeline(
         AppSettings settings,
@@ -92,13 +119,16 @@ public sealed class TranslationPipeline
         {
             Lexicon.FinishPhraseUtterance();
             Vault.FinishUtterance();
-            _lastProcessedClause = "";
-            _lastRecalledVaultId = null;
-            if (_isCommitInFlight || CurrentSubtitle?.IsAfterglow == true || Settings.KeepSubtitlePinned)
+            lock (_stateLock)
             {
-                return;
+                _lastProcessedClause = "";
+                _lastRecalledVaultId = null;
+                if (_isCommitInFlight || _currentSubtitle?.IsAfterglow == true || Settings.KeepSubtitlePinned)
+                {
+                    return;
+                }
+                ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
             }
-            ScheduleIdleHide(Settings.DisplayDurationSeconds);
             return;
         }
 
@@ -109,11 +139,14 @@ public sealed class TranslationPipeline
 
         if (!PrivacyShield.ContainsChinese(clause))
         {
-            if (_isCommitInFlight || CurrentSubtitle?.IsAfterglow == true || Settings.KeepSubtitlePinned)
+            lock (_stateLock)
             {
-                return;
+                if (_isCommitInFlight || _currentSubtitle?.IsAfterglow == true || Settings.KeepSubtitlePinned)
+                {
+                    return;
+                }
+                ScheduleIdleHideLocked(Math.Min(2.0, Settings.DisplayDurationSeconds));
             }
-            ScheduleIdleHide(Math.Min(2.0, Settings.DisplayDurationSeconds));
             return;
         }
 
@@ -127,29 +160,43 @@ public sealed class TranslationPipeline
         var scene = Settings.EnableSceneAdaptation
             ? SceneDetector.Detect(processName, windowTitle)
             : SceneKind.General;
-        ActiveScene = scene;
-        _activeAppKey = processName ?? windowTitle ?? "";
 
-        if (clause == _lastProcessedClause) return;
-        _lastProcessedClause = clause;
+        lock (_stateLock)
+        {
+            _activeScene = scene;
+            _activeAppKey = processName ?? windowTitle ?? "";
 
-        _isCommitInFlight = false;
-        CancelTimer(ref _hideCts);
-        CancelTimer(ref _pauseCts);
+            if (clause == _lastProcessedClause) return;
+            _lastProcessedClause = clause;
+
+            _isCommitInFlight = false;
+            CancelTimerLocked(ref _hideCts);
+            CancelTimerLocked(ref _pauseCts);
+        }
 
         // Step 0: Personal Vault natural reappearance (< 1ms)
         var recalled = Vault.MatchForNaturalRecall(clause);
         if (recalled is not null)
         {
-            CancelTimer(ref _sentenceCts);
-            EmitIfChanged(SubtitlePayload.Create(recalled.Expression.Chinese, recalled.Expression.English, DisplayTier.Saved, scene), true);
-            if (_lastRecalledVaultId != recalled.Expression.Id)
+            string? idToMarkRecalled = null;
+            (SubtitlePayload? Payload, bool Visible)? change;
+            lock (_stateLock)
             {
-                _lastRecalledVaultId = recalled.Expression.Id;
-                Vault.MarkRecalled(recalled.Expression.Id);
+                CancelSentenceLocked();
+                change = SetStateLocked(SubtitlePayload.Create(recalled.Expression.Chinese, recalled.Expression.English, DisplayTier.Saved, scene), true);
+                if (_lastRecalledVaultId != recalled.Expression.Id)
+                {
+                    _lastRecalledVaultId = recalled.Expression.Id;
+                    idToMarkRecalled = recalled.Expression.Id;
+                }
+                _lastTranslatedSentence = clause;
+                ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
             }
-            _lastTranslatedSentence = clause;
-            ScheduleIdleHide(Settings.DisplayDurationSeconds);
+            RaiseStateChanged(change);
+            if (idToMarkRecalled is not null)
+            {
+                Vault.MarkRecalled(idToMarkRecalled);
+            }
             return;
         }
 
@@ -157,19 +204,32 @@ public sealed class TranslationPipeline
         var phrase = Lexicon.MatchPhrase(clause);
         if (phrase is not null)
         {
-            CancelTimer(ref _sentenceCts);
-            EmitIfChanged(SubtitlePayload.Create(phrase.Chinese, phrase.EnglishVariant, DisplayTier.Phrase, scene), true);
-            _lastTranslatedSentence = clause;
-            ScheduleIdleHide(Settings.DisplayDurationSeconds);
+            (SubtitlePayload? Payload, bool Visible)? change;
+            lock (_stateLock)
+            {
+                CancelSentenceLocked();
+                change = SetStateLocked(SubtitlePayload.Create(phrase.Chinese, phrase.EnglishVariant, DisplayTier.Phrase, scene), true);
+                _lastTranslatedSentence = clause;
+                ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+            }
+            RaiseStateChanged(change);
             return;
         }
 
         // L1 Trailing word lookup
         var word = Lexicon.MatchTrailingWord(clause, Settings.EnableStopwordFilter);
-        if (word is not null && _lastTranslatedSentence != clause)
+        if (word is not null)
         {
-            EmitIfChanged(SubtitlePayload.Create(word.Chinese, word.Gloss, DisplayTier.Word, scene), true);
-            ScheduleIdleHide(Settings.DisplayDurationSeconds);
+            (SubtitlePayload? Payload, bool Visible)? change = null;
+            lock (_stateLock)
+            {
+                if (_lastTranslatedSentence != clause)
+                {
+                    change = SetStateLocked(SubtitlePayload.Create(word.Chinese, word.Gloss, DisplayTier.Word, scene), true);
+                    ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+                }
+            }
+            RaiseStateChanged(change);
         }
 
         // Sentence translation on punctuation or pause debounce
@@ -179,7 +239,10 @@ public sealed class TranslationPipeline
             var usingFreeOnline = !Settings.LocalOnlyMode && !Settings.IsLlmConfigured && Settings.EnableFreeOnlineFallback;
             var minPause = usingFreeOnline ? Math.Max(Settings.PauseTriggerMs, 850) : Settings.PauseTriggerMs;
             var delayMs = endedByPunct ? 120 : (int)Math.Max(260, minPause);
-            ScheduleSentenceTranslation(clause, scene, delayMs, isAfterglow: false);
+            lock (_stateLock)
+            {
+                ScheduleSentenceTranslationLocked(clause, scene, delayMs, isAfterglow: false);
+            }
         }
     }
 
@@ -210,59 +273,89 @@ public sealed class TranslationPipeline
         var scene = Settings.EnableSceneAdaptation
             ? SceneDetector.Detect(processName, windowTitle)
             : SceneKind.General;
-        ActiveScene = scene;
-        _activeAppKey = processName ?? windowTitle ?? "";
+        var appKey = processName ?? windowTitle ?? "";
 
-        _isCommitInFlight = true;
-        CancelTimer(ref _pauseCts);
-        CancelTimer(ref _hideCts);
+        lock (_stateLock)
+        {
+            _activeScene = scene;
+            _activeAppKey = appKey;
+            _isCommitInFlight = true;
+            CancelTimerLocked(ref _pauseCts);
+            CancelTimerLocked(ref _hideCts);
+        }
 
         var recalled = Vault.MatchForNaturalRecall(clause);
         if (recalled is not null)
         {
-            CancelTimer(ref _sentenceCts);
-            var payload = SubtitlePayload.Create(recalled.Expression.Chinese, recalled.Expression.English, DisplayTier.Saved, scene, isAfterglow: true);
-            EmitIfChanged(payload, true);
-            if (_lastRecalledVaultId != recalled.Expression.Id)
+            string? idToMarkRecalled = null;
+            (SubtitlePayload? Payload, bool Visible)? change;
+            lock (_stateLock)
             {
-                Vault.MarkRecalled(recalled.Expression.Id);
+                CancelSentenceLocked();
+                var payload = SubtitlePayload.Create(recalled.Expression.Chinese, recalled.Expression.English, DisplayTier.Saved, scene, isAfterglow: true);
+                change = SetStateLocked(payload, true);
+                if (_lastRecalledVaultId != recalled.Expression.Id)
+                {
+                    idToMarkRecalled = recalled.Expression.Id;
+                }
+                _lastProcessedClause = "";
+                _lastRecalledVaultId = null;
+                _lastTranslatedSentence = clause;
+                ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
             }
-            RecordContextTurn(recalled.Expression.Chinese, recalled.Expression.PlainEnglish, processName ?? windowTitle ?? "");
+            RaiseStateChanged(change);
+            if (idToMarkRecalled is not null)
+            {
+                Vault.MarkRecalled(idToMarkRecalled);
+            }
+            RecordContextTurn(recalled.Expression.Chinese, recalled.Expression.PlainEnglish, appKey);
             Vault.FinishUtterance();
             Lexicon.FinishPhraseUtterance();
-            _lastProcessedClause = "";
-            _lastRecalledVaultId = null;
-            _lastTranslatedSentence = clause;
-            ScheduleIdleHide(Settings.DisplayDurationSeconds);
             return;
         }
 
         var phrase = Lexicon.MatchPhrase(clause);
         if (phrase is not null)
         {
-            CancelTimer(ref _sentenceCts);
             var payload = SubtitlePayload.Create(phrase.Chinese, phrase.EnglishVariant, DisplayTier.Phrase, scene, isAfterglow: true);
-            EmitIfChanged(payload, true);
-            RecordContextTurn(phrase.Chinese, string.Concat(payload.Segments.Select(s => s.Text)), processName ?? windowTitle ?? "");
+            (SubtitlePayload? Payload, bool Visible)? change;
+            lock (_stateLock)
+            {
+                CancelSentenceLocked();
+                change = SetStateLocked(payload, true);
+                _lastProcessedClause = "";
+                _lastRecalledVaultId = null;
+                _lastTranslatedSentence = clause;
+                ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+            }
+            RaiseStateChanged(change);
+            RecordContextTurn(phrase.Chinese, string.Concat(payload.Segments.Select(s => s.Text)), appKey);
             Lexicon.FinishPhraseUtterance();
             Vault.FinishUtterance();
-            _lastProcessedClause = "";
-            _lastRecalledVaultId = null;
-            _lastTranslatedSentence = clause;
-            ScheduleIdleHide(Settings.DisplayDurationSeconds);
             return;
         }
 
         Lexicon.FinishPhraseUtterance();
         Vault.FinishUtterance();
-        _lastProcessedClause = "";
-        _lastRecalledVaultId = null;
 
-        if (_lastTranslatedSentence == clause && CurrentSubtitle is { } existing &&
-            existing.Tier is DisplayTier.IdiomaticSentence or DisplayTier.OnlineSentence)
+        (SubtitlePayload? Payload, bool Visible)? immediateChange = null;
+        var shouldReturnEarly = false;
+        lock (_stateLock)
         {
-            EmitIfChanged(existing with { IsAfterglow = true, IsStreaming = false, Scene = scene }, true);
-            ScheduleIdleHide(Settings.DisplayDurationSeconds);
+            _lastProcessedClause = "";
+            _lastRecalledVaultId = null;
+
+            if (_lastTranslatedSentence == clause && _currentSubtitle is { } existing &&
+                existing.Tier is DisplayTier.IdiomaticSentence or DisplayTier.OnlineSentence)
+            {
+                immediateChange = SetStateLocked(existing with { IsAfterglow = true, IsStreaming = false, Scene = scene }, true);
+                ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+                shouldReturnEarly = true;
+            }
+        }
+        if (shouldReturnEarly)
+        {
+            RaiseStateChanged(immediateChange);
             return;
         }
 
@@ -272,10 +365,15 @@ public sealed class TranslationPipeline
             var directWord = Lexicon.MatchTrailingWord(cleaned, filterStopwords: false);
             if (directWord is not null && directWord.Chinese == cleaned)
             {
-                CancelTimer(ref _sentenceCts);
-                EmitIfChanged(SubtitlePayload.Create(directWord.Chinese, directWord.Gloss, DisplayTier.Word, scene, isAfterglow: true), true);
-                _lastTranslatedSentence = clause;
-                ScheduleIdleHide(Settings.DisplayDurationSeconds);
+                (SubtitlePayload? Payload, bool Visible)? change;
+                lock (_stateLock)
+                {
+                    CancelSentenceLocked();
+                    change = SetStateLocked(SubtitlePayload.Create(directWord.Chinese, directWord.Gloss, DisplayTier.Word, scene, isAfterglow: true), true);
+                    _lastTranslatedSentence = clause;
+                    ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+                }
+                RaiseStateChanged(change);
                 return;
             }
         }
@@ -284,14 +382,19 @@ public sealed class TranslationPipeline
         if (willRunAsync)
         {
             var previewWord = Lexicon.MatchTrailingWord(cleaned, filterStopwords: false);
-            if (previewWord is not null)
+            (SubtitlePayload? Payload, bool Visible)? previewChange = null;
+            lock (_stateLock)
             {
-                EmitIfChanged(SubtitlePayload.Create(cleaned, previewWord.Gloss, DisplayTier.Word, scene, isAfterglow: true, isStreaming: true), true);
+                if (previewWord is not null)
+                {
+                    previewChange = SetStateLocked(SubtitlePayload.Create(cleaned, previewWord.Gloss, DisplayTier.Word, scene, isAfterglow: true, isStreaming: true), true);
+                }
+                else if (!_isVisible)
+                {
+                    previewChange = SetStateLocked(SubtitlePayload.Create(cleaned, "Translating…", DisplayTier.OnlineSentence, scene, isAfterglow: true, isStreaming: true), true);
+                }
             }
-            else if (!IsVisible)
-            {
-                EmitIfChanged(SubtitlePayload.Create(cleaned, "Translating…", DisplayTier.OnlineSentence, scene, isAfterglow: true, isStreaming: true), true);
-            }
+            RaiseStateChanged(previewChange);
         }
 
         _ = RunSentenceTranslationAsync(clause, scene, isAfterglow: true);
@@ -299,29 +402,42 @@ public sealed class TranslationPipeline
 
     public bool SaveCurrentExpression()
     {
-        if (!IsVisible || CurrentSubtitle is null) return false;
-        var plain = CurrentPlainEnglish();
+        SubtitlePayload? sub;
+        lock (_stateLock)
+        {
+            if (!_isVisible || _currentSubtitle is null) return false;
+            sub = _currentSubtitle;
+        }
+        var plain = ExtractPlainEnglish(sub);
         if (string.IsNullOrEmpty(plain)) return false;
-        var added = Vault.SaveExpression(CurrentSubtitle.SourceChinese, CurrentSubtitle.EnglishRaw, CurrentSubtitle.Scene);
+        var added = Vault.SaveExpression(sub.SourceChinese, sub.EnglishRaw, sub.Scene);
         FlashActionToast(added ? "已收藏 ★" : "已在表达库 ★");
         return added;
     }
 
     public void HideImmediately()
     {
-        _isCommitInFlight = false;
-        CancelTimer(ref _pauseCts);
-        CancelTimer(ref _sentenceCts);
-        CancelTimer(ref _hideCts);
-        _lastProcessedClause = "";
-        _lastRecalledVaultId = null;
-        EmitIfChanged(CurrentSubtitle, false);
+        (SubtitlePayload? Payload, bool Visible)? change;
+        lock (_stateLock)
+        {
+            _isCommitInFlight = false;
+            CancelTimerLocked(ref _pauseCts);
+            CancelSentenceLocked();
+            CancelTimerLocked(ref _hideCts);
+            _lastProcessedClause = "";
+            _lastRecalledVaultId = null;
+            change = SetStateLocked(_currentSubtitle, false);
+        }
+        RaiseStateChanged(change);
     }
 
     public void RefreshActiveDisplayTimer()
     {
-        if (!IsVisible) return;
-        ScheduleIdleHide(Settings.DisplayDurationSeconds);
+        lock (_stateLock)
+        {
+            if (!_isVisible) return;
+            ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+        }
     }
 
     public void ShowPreviewSample()
@@ -330,35 +446,65 @@ public sealed class TranslationPipeline
         var phrase = Lexicon.MatchPhrase(sample);
         var en = phrase?.EnglishVariant ?? "I've [[got this covered]].";
         Lexicon.FinishPhraseUtterance();
-        _isCommitInFlight = true;
-        EmitIfChanged(SubtitlePayload.Create(sample, en, DisplayTier.Phrase, SceneKind.Work, isAfterglow: true), true);
-        ScheduleIdleHide(Settings.DisplayDurationSeconds);
+        (SubtitlePayload? Payload, bool Visible)? change;
+        lock (_stateLock)
+        {
+            CancelSentenceLocked();
+            _isCommitInFlight = true;
+            change = SetStateLocked(SubtitlePayload.Create(sample, en, DisplayTier.Phrase, SceneKind.Work, isAfterglow: true), true);
+            ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+        }
+        RaiseStateChanged(change);
     }
 
     public string? CurrentPlainEnglish()
     {
-        if (!IsVisible || CurrentSubtitle is null) return null;
-        var plain = string.Concat(CurrentSubtitle.Segments.Select(s => s.Text)).Trim();
+        SubtitlePayload? sub;
+        lock (_stateLock)
+        {
+            if (!_isVisible || _currentSubtitle is null) return null;
+            sub = _currentSubtitle;
+        }
+        return ExtractPlainEnglish(sub);
+    }
+
+    private static string? ExtractPlainEnglish(SubtitlePayload sub)
+    {
+        var plain = string.Concat(sub.Segments.Select(s => s.Text)).Trim();
         if (string.IsNullOrEmpty(plain) || plain == "Translating…") return null;
         return plain;
     }
 
     public void FlashActionToast(string message)
     {
-        CancelTimer(ref _toastCts);
-        ActionToast = message;
-        ToastChanged?.Invoke(ActionToast);
+        CancellationTokenSource cts;
+        CancellationToken token;
+        lock (_stateLock)
+        {
+            CancelTimerLocked(ref _toastCts);
+            _actionToast = message;
+            cts = new CancellationTokenSource();
+            token = cts.Token;
+            _toastCts = cts;
+        }
+        ToastChanged?.Invoke(message);
 
-        var cts = new CancellationTokenSource();
-        _toastCts = cts;
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(1400, cts.Token);
-                if (cts.IsCancellationRequested) return;
-                ActionToast = null;
-                ToastChanged?.Invoke(null);
+                await Task.Delay(1400, token);
+                var cleared = false;
+                lock (_stateLock)
+                {
+                    if (token.IsCancellationRequested || !ReferenceEquals(_toastCts, cts)) return;
+                    _actionToast = null;
+                    cleared = true;
+                }
+                if (cleared)
+                {
+                    ToastChanged?.Invoke(null);
+                }
             }
             catch (OperationCanceledException) { }
         });
@@ -414,18 +560,19 @@ public sealed class TranslationPipeline
         }
     }
 
-    private void ScheduleSentenceTranslation(string clause, SceneKind scene, int delayMs, bool isAfterglow)
+    private void ScheduleSentenceTranslationLocked(string clause, SceneKind scene, int delayMs, bool isAfterglow)
     {
-        CancelTimer(ref _pauseCts);
+        CancelTimerLocked(ref _pauseCts);
         var cts = new CancellationTokenSource();
+        var token = cts.Token;
         _pauseCts = cts;
 
         _ = Task.Run(async () =>
         {
             try
             {
-                if (delayMs > 0) await Task.Delay(delayMs, cts.Token);
-                if (cts.IsCancellationRequested) return;
+                if (delayMs > 0) await Task.Delay(delayMs, token);
+                if (token.IsCancellationRequested) return;
                 await RunSentenceTranslationAsync(clause, scene, isAfterglow);
             }
             catch (OperationCanceledException) { }
@@ -434,21 +581,27 @@ public sealed class TranslationPipeline
 
     private async Task RunSentenceTranslationAsync(string clause, SceneKind scene, bool isAfterglow)
     {
-        CancelTimer(ref _sentenceCts);
-        CancelTimer(ref _hideCts);
-
         var cleanedSource = LocalLexicon.NormalizeClause(clause);
         if (string.IsNullOrEmpty(cleanedSource)) return;
 
-        var cts = new CancellationTokenSource();
-        _sentenceCts = cts;
-        var ct = cts.Token;
+        CancellationToken ct;
+        long gen;
+        string appKey;
+        lock (_stateLock)
+        {
+            CancelSentenceLocked();
+            CancelTimerLocked(ref _hideCts);
+            gen = _sentenceGeneration;
+            var cts = new CancellationTokenSource();
+            ct = cts.Token;
+            _sentenceCts = cts;
+            appKey = _activeAppKey;
+        }
 
         // Tier L3: AI LLM idiomatic translation (blocked in LocalOnlyMode unless local loopback Ollama)
         if (Settings.IsLlmConfigured)
         {
             var config = new LLMConfig(Settings.LlmBaseUrl, Settings.LlmModel, Settings.LlmApiKey);
-            var appKey = _activeAppKey;
             var ctxTurns = ActiveContextTurns(appKey);
             try
             {
@@ -461,17 +614,29 @@ public sealed class TranslationPipeline
                     {
                         receivedAny = true;
                         latest = partial;
-                        EmitIfChanged(SubtitlePayload.Create(cleanedSource, partial, DisplayTier.IdiomaticSentence, scene, isAfterglow, isStreaming: true), true);
+                        (SubtitlePayload? Payload, bool Visible)? change;
+                        lock (_stateLock)
+                        {
+                            if (ct.IsCancellationRequested || gen != _sentenceGeneration) return;
+                            change = SetStateLocked(SubtitlePayload.Create(cleanedSource, partial, DisplayTier.IdiomaticSentence, scene, isAfterglow, isStreaming: true), true);
+                        }
+                        RaiseStateChanged(change);
                     }
                 }
                 if (receivedAny && !ct.IsCancellationRequested)
                 {
-                    LastLlmError = null;
-                    _lastTranslatedSentence = clause;
                     var finalPayload = SubtitlePayload.Create(cleanedSource, latest, DisplayTier.IdiomaticSentence, scene, isAfterglow, isStreaming: false);
-                    EmitIfChanged(finalPayload, true);
+                    (SubtitlePayload? Payload, bool Visible)? change;
+                    lock (_stateLock)
+                    {
+                        if (ct.IsCancellationRequested || gen != _sentenceGeneration) return;
+                        _lastLlmError = null;
+                        _lastTranslatedSentence = clause;
+                        change = SetStateLocked(finalPayload, true);
+                        ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+                    }
+                    RaiseStateChanged(change);
                     RecordContextTurn(cleanedSource, string.Concat(finalPayload.Segments.Select(s => s.Text)), appKey);
-                    ScheduleIdleHide(Settings.DisplayDurationSeconds);
                     return;
                 }
             }
@@ -481,7 +646,13 @@ public sealed class TranslationPipeline
             }
             catch (Exception ex)
             {
-                LastLlmError = ex.Message;
+                lock (_stateLock)
+                {
+                    if (gen == _sentenceGeneration)
+                    {
+                        _lastLlmError = ex.Message;
+                    }
+                }
             }
         }
 
@@ -497,9 +668,15 @@ public sealed class TranslationPipeline
 
                 if (!string.IsNullOrEmpty(translated) && !ct.IsCancellationRequested)
                 {
-                    _lastTranslatedSentence = clause;
-                    EmitIfChanged(SubtitlePayload.Create(cleanedSource, translated, DisplayTier.OnlineSentence, scene, isAfterglow, isStreaming: false), true);
-                    ScheduleIdleHide(Settings.DisplayDurationSeconds);
+                    (SubtitlePayload? Payload, bool Visible)? change;
+                    lock (_stateLock)
+                    {
+                        if (ct.IsCancellationRequested || gen != _sentenceGeneration) return;
+                        _lastTranslatedSentence = clause;
+                        change = SetStateLocked(SubtitlePayload.Create(cleanedSource, translated, DisplayTier.OnlineSentence, scene, isAfterglow, isStreaming: false), true);
+                        ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+                    }
+                    RaiseStateChanged(change);
                     return;
                 }
             }
@@ -514,26 +691,33 @@ public sealed class TranslationPipeline
         if (!ct.IsCancellationRequested)
         {
             var kw = Lexicon.ExtractSentenceKeywordsGloss(cleanedSource);
-            if (!string.IsNullOrEmpty(kw))
+            (SubtitlePayload? Payload, bool Visible)? change = null;
+            lock (_stateLock)
             {
-                _lastTranslatedSentence = clause;
-                EmitIfChanged(SubtitlePayload.Create(cleanedSource, kw, DisplayTier.Word, scene, isAfterglow, isStreaming: false), true);
-                ScheduleIdleHide(Settings.DisplayDurationSeconds);
+                if (ct.IsCancellationRequested || gen != _sentenceGeneration) return;
+                if (!string.IsNullOrEmpty(kw))
+                {
+                    _lastTranslatedSentence = clause;
+                    change = SetStateLocked(SubtitlePayload.Create(cleanedSource, kw, DisplayTier.Word, scene, isAfterglow, isStreaming: false), true);
+                    ScheduleIdleHideLocked(Settings.DisplayDurationSeconds);
+                }
+                else if (_currentSubtitle?.EnglishRaw == "Translating…")
+                {
+                    _isCommitInFlight = false;
+                    change = SetStateLocked(_currentSubtitle, false);
+                }
             }
-            else if (CurrentSubtitle?.EnglishRaw == "Translating…")
-            {
-                _isCommitInFlight = false;
-                EmitIfChanged(CurrentSubtitle, false);
-            }
+            RaiseStateChanged(change);
         }
     }
 
-    private void ScheduleIdleHide(double seconds)
+    private void ScheduleIdleHideLocked(double seconds)
     {
-        CancelTimer(ref _hideCts);
+        CancelTimerLocked(ref _hideCts);
         if (Settings.KeepSubtitlePinned) return;
 
         var cts = new CancellationTokenSource();
+        var token = cts.Token;
         _hideCts = cts;
         var ms = (int)(Math.Max(1.5, seconds) * 1000);
 
@@ -541,32 +725,52 @@ public sealed class TranslationPipeline
         {
             try
             {
-                await Task.Delay(ms, cts.Token);
-                if (cts.IsCancellationRequested) return;
-                _isCommitInFlight = false;
-                EmitIfChanged(CurrentSubtitle, false);
+                await Task.Delay(ms, token);
+                (SubtitlePayload? Payload, bool Visible)? change;
+                lock (_stateLock)
+                {
+                    if (token.IsCancellationRequested || !ReferenceEquals(_hideCts, cts)) return;
+                    _isCommitInFlight = false;
+                    change = SetStateLocked(_currentSubtitle, false);
+                }
+                RaiseStateChanged(change);
             }
             catch (OperationCanceledException) { }
         });
     }
 
-    private void EmitIfChanged(SubtitlePayload? payload, bool visible)
+    private void CancelSentenceLocked()
     {
-        if (Equals(CurrentSubtitle, payload) && IsVisible == visible)
-        {
-            return;
-        }
-        CurrentSubtitle = payload;
-        IsVisible = visible;
-        StateChanged?.Invoke(payload, visible);
+        _sentenceGeneration++;
+        CancelTimerLocked(ref _sentenceCts);
     }
 
-    private static void CancelTimer(ref CancellationTokenSource? cts)
+    private (SubtitlePayload? Payload, bool Visible)? SetStateLocked(SubtitlePayload? payload, bool visible)
+    {
+        if (Equals(_currentSubtitle, payload) && _isVisible == visible)
+        {
+            return null;
+        }
+        _currentSubtitle = payload;
+        _isVisible = visible;
+        return (payload, visible);
+    }
+
+    private void RaiseStateChanged((SubtitlePayload? Payload, bool Visible)? change)
+    {
+        if (change is { } c)
+        {
+            StateChanged?.Invoke(c.Payload, c.Visible);
+        }
+    }
+
+    private static void CancelTimerLocked(ref CancellationTokenSource? cts)
     {
         if (cts is null) return;
-        try { cts.Cancel(); } catch { }
-        try { cts.Dispose(); } catch { }
+        var prev = cts;
         cts = null;
+        try { prev.Cancel(); } catch { }
+        try { prev.Dispose(); } catch { }
     }
 
     private static bool EndsWithSentencePunctuation(string text)

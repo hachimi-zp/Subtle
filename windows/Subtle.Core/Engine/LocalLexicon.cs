@@ -48,6 +48,7 @@ public sealed class LocalLexicon
     private Dictionary<string, string> _dictionary = new();
     private HashSet<string> _stopwords = new();
     private Dictionary<string, PhraseGroup> _phraseLookup = new();
+    private readonly object _phraseLock = new();
     private readonly Dictionary<int, int> _rotationCursor = new();
     private int? _activePhraseGroupId;
     private int? _activeVariantIndex;
@@ -133,15 +134,18 @@ public sealed class LocalLexicon
 
         var count = group.Variants.Count;
         int idx;
-        if (_activePhraseGroupId == group.Id && _activeVariantIndex.HasValue)
+        lock (_phraseLock)
         {
-            idx = _activeVariantIndex.Value;
-        }
-        else
-        {
-            idx = (_rotationCursor.TryGetValue(group.Id, out var c) ? c : 0) % count;
-            _activePhraseGroupId = group.Id;
-            _activeVariantIndex = idx;
+            if (_activePhraseGroupId == group.Id && _activeVariantIndex.HasValue)
+            {
+                idx = _activeVariantIndex.Value;
+            }
+            else
+            {
+                idx = (_rotationCursor.TryGetValue(group.Id, out var c) ? c : 0) % count;
+                _activePhraseGroupId = group.Id;
+                _activeVariantIndex = idx;
+            }
         }
 
         return new PhraseMatch(normalized, group.Variants[idx], group.Scene, idx, count);
@@ -149,12 +153,15 @@ public sealed class LocalLexicon
 
     public void FinishPhraseUtterance()
     {
-        if (_activePhraseGroupId.HasValue && _activeVariantIndex.HasValue)
+        lock (_phraseLock)
         {
-            _rotationCursor[_activePhraseGroupId.Value] = _activeVariantIndex.Value + 1;
+            if (_activePhraseGroupId.HasValue && _activeVariantIndex.HasValue)
+            {
+                _rotationCursor[_activePhraseGroupId.Value] = _activeVariantIndex.Value + 1;
+            }
+            _activePhraseGroupId = null;
+            _activeVariantIndex = null;
         }
-        _activePhraseGroupId = null;
-        _activeVariantIndex = null;
     }
 
     public WordMatch? MatchTrailingWord(string text, bool filterStopwords)

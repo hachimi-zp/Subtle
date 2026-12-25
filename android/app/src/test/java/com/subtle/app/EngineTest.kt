@@ -163,6 +163,15 @@ class EngineTest {
 
         // P0 & P1 checks: default local-only mode, whitelist vs blacklist, IME pinyin guard, PersonalVault natural recall & weekly review
         assertTrue(AppSettings().localOnlyMode)
+        val loopbackSettings = AppSettings()
+        loopbackSettings.llmBaseUrl = "http://127.0.0.1:11434/v1"
+        assertTrue(loopbackSettings.isLocalLoopbackLlm)
+        loopbackSettings.llmBaseUrl = "http://localhost:11434/v1"
+        assertTrue(loopbackSettings.isLocalLoopbackLlm)
+        loopbackSettings.llmBaseUrl = "https://localhost.evil.com/v1"
+        assertFalse(loopbackSettings.isLocalLoopbackLlm)
+        loopbackSettings.llmBaseUrl = "https://evil.com/127.0.0.1"
+        assertFalse(loopbackSettings.isLocalLoopbackLlm)
         assertTrue(detector.isAllowed("com.tencent.mm", useWhitelist = true, listOf("com.tencent.mm", "com.ss.android.lark")))
         assertFalse(detector.isAllowed("com.android.chrome", useWhitelist = true, listOf("com.tencent.mm", "com.ss.android.lark")))
         assertFalse(detector.isAllowed("com.eg.android.AlipayGphone", useWhitelist = true, listOf("com.eg.android.AlipayGphone")))
