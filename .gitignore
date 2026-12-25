@@ -15,3 +15,9 @@ Thumbs.db
 *.user
 *.suo
 *.log
+
+# Android Gradle & Studio build caches
+android/.gradle/
+android/.idea/
+android/local.properties
+android/**/build/

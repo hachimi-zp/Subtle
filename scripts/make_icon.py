@@ -161,6 +161,22 @@ def main() -> None:
         write_ico(out_ico, ico_blobs)
         print(f"Generated {out_ico}")
 
+        # Generate Android mipmap launcher icons (hdpi=72, xhdpi=96, xxhdpi=144, xxxhdpi=192)
+        android_res = root / "android" / "app" / "src" / "main" / "res"
+        android_specs = [
+            ("mipmap-hdpi", 72),
+            ("mipmap-xhdpi", 96),
+            ("mipmap-xxhdpi", 144),
+            ("mipmap-xxxhdpi", 192),
+        ]
+        for folder, sz in android_specs:
+            mdir = android_res / folder
+            mdir.mkdir(parents=True, exist_ok=True)
+            rgba = render_icon(sz)
+            write_png(mdir / "ic_launcher.png", sz, sz, rgba)
+            write_png(mdir / "ic_launcher_round.png", sz, sz, rgba)
+        print(f"Generated Android mipmap icons under {android_res}")
+
         # Generate macOS .icns when iconutil is present
         if subprocess.run(["which", "iconutil"], capture_output=True).returncode == 0:
             subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(out_icns)], check=True)

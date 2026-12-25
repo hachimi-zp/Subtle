@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Subtle · 潜幕</string>
+    <string name="accessibility_service_label">Subtle · 潜幕（微信双语字幕伴随）</string>
+    <string name="accessibility_service_desc">在你用原输入法聊微信、飞书时，在屏幕顶部安静浮现地道英文字幕。不换输入法，自动跳过密码框、支付宝及敏感验证码，所有设置均在本地保存。</string>
+</resources>

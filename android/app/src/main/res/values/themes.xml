@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.Subtle" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#2563EB</item>
+        <item name="colorPrimaryDark">#F5F7FA</item>
+        <item name="colorAccent">#2563EB</item>
+        <item name="android:statusBarColor">#F5F7FA</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#F5F7FA</item>
+    </style>
+</resources>

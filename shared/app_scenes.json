@@ -4,14 +4,23 @@
       "label": "日常口语",
       "bundleIds": [
         "com.tencent.xinWeChat",
+        "com.tencent.mm",
         "com.tencent.qq",
+        "com.tencent.mobileqq",
+        "com.tencent.tim",
         "com.hnc.Discord",
+        "com.discord",
         "ru.keepcoder.Telegram",
+        "org.telegram.messenger",
         "net.whatsapp.WhatsApp",
+        "com.whatsapp",
         "com.apple.MobileSMS",
         "com.facebook.archon",
         "com.xiaohongshu.mac",
-        "com.sina.weibo"
+        "com.xingin.xhs",
+        "com.sina.weibo",
+        "com.ss.android.ugc.aweme",
+        "tv.danmaku.bili"
       ],
       "appNameKeywords": [
         "wechat", "weixin", "微信", "qq", "tim", "discord", "telegram",
@@ -23,17 +32,26 @@
       "bundleIds": [
         "com.electron.lark",
         "com.bytedance.feishu",
+        "com.ss.android.lark",
+        "com.ss.android.lark.kami",
         "com.alibaba.DingTalkMac",
+        "com.alibaba.android.rimet",
         "com.tencent.WeWorkMac",
+        "com.tencent.wework",
         "com.tinyspeck.slackmacgap",
+        "com.Slack",
         "com.microsoft.teams2",
+        "com.microsoft.teams",
         "com.apple.mail",
         "com.microsoft.Outlook",
+        "com.microsoft.office.outlook",
+        "com.tencent.androidqqmail",
         "notion.id",
         "md.obsidian",
         "com.apple.Notes",
         "com.microsoft.Word",
         "com.kingsoft.wpsoffice.mac",
+        "cn.wps.moffice_eng",
         "com.readdle.smartemail-Mac"
       ],
       "appNameKeywords": [
@@ -58,11 +76,13 @@
         "com.mitchellh.ghostty",
         "dev.zed.Zed",
         "com.github.GitHubClient",
+        "com.github.android",
+        "com.termux",
         "com.postmanlabs.mac"
       ],
       "appNameKeywords": [
         "code", "cursor", "xcode", "devenv", "rider", "idea64", "pycharm", "webstorm", "goland",
-        "jetbrains", "terminal", "windowsterminal", "powershell", "pwsh", "cmd",
+        "jetbrains", "terminal", "windowsterminal", "powershell", "pwsh", "cmd", "termux",
         "终端", "iterm", "warp", "ghostty", "zed", "github", "windsurf", "antigravity", "postman"
       ]
     }
@@ -70,11 +90,17 @@
   "ignoredBundleIds": [
     "com.1password.1password",
     "com.agilebits.onepassword7",
+    "com.agilebits.onepassword",
     "com.bitwarden.desktop",
+    "com.x8bit.bitwarden",
+    "keepass2android.keepass2android",
+    "com.eg.android.AlipayGphone",
+    "com.unionpay",
     "com.apple.keychainaccess",
     "com.apple.Passwords",
     "com.apple.systempreferences",
-    "com.apple.SystemSettings"
+    "com.apple.SystemSettings",
+    "com.android.settings"
   ],
   "ignoredProcessNames": [
     "1password",
@@ -86,5 +112,18 @@
     "consent",
     "lockapp",
     "systemsettings"
+  ],
+  "androidLauncherPackages": [
+    "com.miui.home",
+    "com.huawei.android.launcher",
+    "com.hihonor.android.launcher",
+    "com.oppo.launcher",
+    "com.android.launcher",
+    "com.android.launcher3",
+    "com.bbk.launcher2",
+    "com.sec.android.app.launcher",
+    "com.google.android.apps.nexuslauncher",
+    "com.teslacoilsw.launcher",
+    "com.microsoft.launcher"
   ]
 }
