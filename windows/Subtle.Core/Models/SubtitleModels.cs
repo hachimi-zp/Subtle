@@ -2,6 +2,7 @@ namespace Subtle.Core.Models;
 
 public enum DisplayTier
 {
+    Saved,
     Word,
     Phrase,
     OnlineSentence,
@@ -12,6 +13,7 @@ public static class DisplayTierExtensions
 {
     public static string BadgeText(this DisplayTier tier) => tier switch
     {
+        DisplayTier.Saved => "★ 复现",
         DisplayTier.Word => "词",
         DisplayTier.Phrase => "地道",
         DisplayTier.OnlineSentence => "整句",

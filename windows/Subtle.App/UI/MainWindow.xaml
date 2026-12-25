@@ -48,7 +48,7 @@
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="20,16,20,20">
                 <!-- Ready Banner -->
-                <Border Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="11" Padding="14,11" Margin="0,0,0,14">
+                <Border Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="11" Padding="14,11" Margin="0,0,0,12">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="✓" FontSize="16" FontWeight="Bold" Foreground="#059669" Margin="0,0,10,0" VerticalAlignment="Center" />
                         <StackPanel>
@@ -57,6 +57,16 @@
                                        FontSize="11.5" Foreground="#047857" TextWrapping="Wrap" Margin="0,2,0,0" />
                         </StackPanel>
                     </StackPanel>
+                </Border>
+
+                <!-- Optional Quiet Weekly Review Banner (only visible when opted-in & due) -->
+                <Border x:Name="WeeklyReviewBanner" Visibility="Collapsed" Background="#FFFBEB" BorderBrush="#FDE68A" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,0,0,12">
+                    <DockPanel>
+                        <Button Content="去看看 →" DockPanel.Dock="Right" Background="Transparent" BorderThickness="0"
+                                Foreground="#2563EB" FontSize="12" FontWeight="Medium" Click="WeeklyReviewBtn_Click" />
+                        <TextBlock x:Name="WeeklyReviewText" Text="本周有收藏表达值得再看一眼" VerticalAlignment="Center"
+                                   FontSize="12" Foreground="#92400E" FontWeight="Medium" />
+                    </DockPanel>
                 </Border>
 
                 <!-- Playground Card -->
@@ -126,6 +136,9 @@
                         <Button x:Name="HideSubBtn" Content="隐藏底部字幕" DockPanel.Dock="Right"
                                 Background="Transparent" BorderThickness="0" Foreground="#2563EB" FontSize="11.5"
                                 Visibility="Collapsed" Click="HideSubBtn_Click" />
+                        <Button x:Name="SaveSubBtn" Content="★ 收藏" DockPanel.Dock="Right" Margin="0,0,8,0"
+                                Background="Transparent" BorderThickness="0" Foreground="#D97706" FontSize="11.5" FontWeight="SemiBold"
+                                Visibility="Collapsed" Click="SaveSubBtn_Click" />
                         <TextBlock x:Name="LiveStripText"
                                    Text="等待输入中文… 翻译结果会持续显示在屏幕底部"
                                    VerticalAlignment="Center"

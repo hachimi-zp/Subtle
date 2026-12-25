@@ -16,6 +16,7 @@ public final class TranslationPipeline: ObservableObject {
     public let appleTranslator: AppleTranslator
     public let freeOnlineTranslator: FreeOnlineTranslator
     public let llmTranslator: LLMTranslator
+    public let vault: PersonalVault
 
     private var pauseTimerTask: Task<Void, Never>?
     private var sentenceTask: Task<Void, Never>?
@@ -24,6 +25,7 @@ public final class TranslationPipeline: ObservableObject {
 
     private var lastProcessedClause: String = ""
     private var lastTranslatedSentence: String = ""
+    private var lastRecalledVaultId: String?
     private var isCommitInFlight: Bool = false
 
     // Rolling light-context memory (last 2 turns within same app and within 3 minutes)
@@ -37,7 +39,8 @@ public final class TranslationPipeline: ObservableObject {
         sceneDetector: AppSceneDetector,
         appleTranslator: AppleTranslator,
         freeOnlineTranslator: FreeOnlineTranslator = FreeOnlineTranslator(),
-        llmTranslator: LLMTranslator
+        llmTranslator: LLMTranslator,
+        vault: PersonalVault? = nil
     ) {
         self.settings = settings
         self.lexicon = lexicon
@@ -45,19 +48,37 @@ public final class TranslationPipeline: ObservableObject {
         self.appleTranslator = appleTranslator
         self.freeOnlineTranslator = freeOnlineTranslator
         self.llmTranslator = llmTranslator
+        self.vault = vault ?? PersonalVault()
+    }
+
+    public func clearContextHistory() {
+        contextHistory.removeAll()
+        contextAppKey = ""
+        contextLastUpdated = .distantPast
     }
 
     public func handleTypingUpdate(
         rawClause: String,
         appBundleId: String?,
         appName: String?,
-        isSecureField: Bool
+        isSecureField: Bool,
+        bypassWhitelist: Bool = false
     ) {
         guard settings.isEnabled else {
+            clearContextHistory()
             hideImmediately()
             return
         }
-        if isSecureField || sceneDetector.isIgnored(bundleId: appBundleId) {
+        let allowed = bypassWhitelist
+            ? !sceneDetector.isIgnored(bundleId: appBundleId)
+            : sceneDetector.isAllowed(
+                bundleId: appBundleId,
+                appName: appName,
+                useWhitelist: settings.useAppWhitelist,
+                whitelistEntries: settings.parsedWhitelistEntries
+            )
+        if isSecureField || !allowed {
+            clearContextHistory()
             hideImmediately()
             return
         }
@@ -66,11 +87,18 @@ public final class TranslationPipeline: ObservableObject {
         if clause.isEmpty {
             // Never kill an active Afterglow, in-flight Send translation, or pinned subtitle!
             lexicon.finishPhraseUtterance()
+            vault.finishUtterance()
             lastProcessedClause = ""
+            lastRecalledVaultId = nil
             if isCommitInFlight || currentSubtitle?.isAfterglow == true || settings.keepSubtitlePinned {
                 return
             }
             scheduleIdleHide(after: settings.displayDurationSeconds)
+            return
+        }
+
+        // IME composing anti-flicker: raw ASCII pinyin (e.g. "woxiang") must not dismiss or flicker current subtitle
+        if Self.looksLikePinyinComposing(clause) {
             return
         }
 
@@ -83,6 +111,7 @@ public final class TranslationPipeline: ObservableObject {
         }
 
         if PrivacyShield.isSensitiveText(clause) {
+            clearContextHistory()
             hideImmediately()
             return
         }
@@ -98,23 +127,47 @@ public final class TranslationPipeline: ObservableObject {
         }
         lastProcessedClause = clause
 
-        // User started typing a brand-new utterance — leave previous Afterglow cleanly
         isCommitInFlight = false
         hideTimerTask?.cancel()
         pauseTimerTask?.cancel()
 
+        // Step 0: Personal Vault Natural Reappearance (< 1ms, prioritizes user's saved expressions)
+        if let recalled = vault.matchForNaturalRecall(clause) {
+            sentenceTask?.cancel()
+            emitIfChanged(
+                SubtitlePayload(
+                    sourceChinese: recalled.expression.chinese,
+                    englishRaw: recalled.expression.english,
+                    tier: .saved,
+                    scene: scene,
+                    isAfterglow: false,
+                    isStreaming: false
+                ),
+                visible: true
+            )
+            if lastRecalledVaultId != recalled.expression.id {
+                lastRecalledVaultId = recalled.expression.id
+                vault.markRecalled(id: recalled.expression.id)
+            }
+            lastTranslatedSentence = clause
+            scheduleIdleHide(after: settings.displayDurationSeconds)
+            return
+        }
+
         // Step 1: L1 Curated Colloquial Phrase Bank (< 5ms, silent variant rotation)
         if let phrase = lexicon.matchPhrase(clause) {
             sentenceTask?.cancel()
-            currentSubtitle = SubtitlePayload(
-                sourceChinese: phrase.chinese,
-                englishRaw: phrase.englishVariant,
-                tier: .phrase,
-                scene: scene,
-                isAfterglow: false,
-                isStreaming: false
+            emitIfChanged(
+                SubtitlePayload(
+                    sourceChinese: phrase.chinese,
+                    englishRaw: phrase.englishVariant,
+                    tier: .phrase,
+                    scene: scene,
+                    isAfterglow: false,
+                    isStreaming: false
+                ),
+                visible: true
             )
-            isVisible = true
             lastTranslatedSentence = clause
             scheduleIdleHide(after: settings.displayDurationSeconds)
             return
@@ -123,15 +176,17 @@ public final class TranslationPipeline: ObservableObject {
         // Step 2: L1 Trailing Word Lookup (< 5ms, particle-aware, noise-filtered)
         if let word = lexicon.matchTrailingWord(in: clause, filterStopwords: settings.enableStopwordFilter) {
             if lastTranslatedSentence != clause {
-                currentSubtitle = SubtitlePayload(
-                    sourceChinese: word.chinese,
-                    englishRaw: word.gloss,
-                    tier: .word,
-                    scene: scene,
-                    isAfterglow: false,
-                    isStreaming: false
+                emitIfChanged(
+                    SubtitlePayload(
+                        sourceChinese: word.chinese,
+                        englishRaw: word.gloss,
+                        tier: .word,
+                        scene: scene,
+                        isAfterglow: false,
+                        isStreaming: false
+                    ),
+                    visible: true
                 )
-                isVisible = true
                 scheduleIdleHide(after: settings.displayDurationSeconds)
             }
         }
@@ -140,27 +195,39 @@ public final class TranslationPipeline: ObservableObject {
         let zhCount = PrivacyShield.chineseCharacterCount(clause)
         if zhCount >= 3 {
             let endedByPunctuation = Self.endsWithSentencePunctuation(clause)
-            let isUsingFreeOnline = !settings.isLLMConfigured && appleTranslator.status != .installed && settings.enableFreeOnlineFallback
-            let minPause: Double = isUsingFreeOnline ? max(settings.pauseTriggerMs, 900) : settings.pauseTriggerMs
-            let delayMs = endedByPunctuation ? 140 : UInt64(max(300, minPause))
+            let isUsingFreeOnline = !settings.localOnlyMode && !settings.isLLMConfigured && appleTranslator.status != .installed && settings.enableFreeOnlineFallback
+            let minPause: Double = isUsingFreeOnline ? max(settings.pauseTriggerMs, 850) : settings.pauseTriggerMs
+            let delayMs = endedByPunctuation ? 120 : UInt64(max(260, minPause))
             scheduleSentenceTranslation(clause: clause, scene: scene, delayMs: delayMs, isAfterglow: false)
         }
     }
 
     /// Called when the user presses Enter / clicks Send / commits a line.
-    /// Holds the resulting English sentence for the user's configured display duration (or pinned forever).
     public func handleCommitOrSend(
         committedClause: String,
         appBundleId: String?,
-        appName: String?
+        appName: String?,
+        bypassWhitelist: Bool = false
     ) {
         guard settings.isEnabled else { return }
-        if sceneDetector.isIgnored(bundleId: appBundleId) { return }
+        let allowed = bypassWhitelist
+            ? !sceneDetector.isIgnored(bundleId: appBundleId)
+            : sceneDetector.isAllowed(
+                bundleId: appBundleId,
+                appName: appName,
+                useWhitelist: settings.useAppWhitelist,
+                whitelistEntries: settings.parsedWhitelistEntries
+            )
+        if !allowed { return }
 
         let clause = committedClause.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clause.isEmpty,
-              PrivacyShield.containsChinese(clause),
-              !PrivacyShield.isSensitiveText(clause) else {
+              PrivacyShield.containsChinese(clause) else {
+            return
+        }
+        if PrivacyShield.isSensitiveText(clause) {
+            clearContextHistory()
+            hideImmediately()
             return
         }
 
@@ -170,12 +237,36 @@ public final class TranslationPipeline: ObservableObject {
         activeScene = scene
         activeAppName = appName ?? ""
 
-        // Mark commit active BEFORE clearing timers so any empty-box onChange cannot dismiss the subtitle
         isCommitInFlight = true
         pauseTimerTask?.cancel()
         hideTimerTask?.cancel()
 
-        // If L1 curated phrase matched, hold it and record in light context memory
+        // 0. Personal Vault Natural Reappearance
+        if let recalled = vault.matchForNaturalRecall(clause) {
+            sentenceTask?.cancel()
+            let payload = SubtitlePayload(
+                sourceChinese: recalled.expression.chinese,
+                englishRaw: recalled.expression.english,
+                tier: .saved,
+                scene: scene,
+                isAfterglow: true,
+                isStreaming: false
+            )
+            emitIfChanged(payload, visible: true)
+            if lastRecalledVaultId != recalled.expression.id {
+                vault.markRecalled(id: recalled.expression.id)
+            }
+            recordContextTurn(chinese: recalled.expression.chinese, english: recalled.expression.plainEnglish, appKey: appBundleId ?? appName ?? "")
+            vault.finishUtterance()
+            lexicon.finishPhraseUtterance()
+            lastProcessedClause = ""
+            lastRecalledVaultId = nil
+            lastTranslatedSentence = clause
+            scheduleIdleHide(after: settings.displayDurationSeconds)
+            return
+        }
+
+        // 1. L1 curated phrase
         if let phrase = lexicon.matchPhrase(clause) {
             sentenceTask?.cancel()
             let payload = SubtitlePayload(
@@ -186,79 +277,109 @@ public final class TranslationPipeline: ObservableObject {
                 isAfterglow: true,
                 isStreaming: false
             )
-            currentSubtitle = payload
-            isVisible = true
+            emitIfChanged(payload, visible: true)
             recordContextTurn(chinese: phrase.chinese, english: payload.segments.map(\.text).joined(), appKey: appBundleId ?? appName ?? "")
             lexicon.finishPhraseUtterance()
+            vault.finishUtterance()
             lastProcessedClause = ""
+            lastRecalledVaultId = nil
             lastTranslatedSentence = clause
             scheduleIdleHide(after: settings.displayDurationSeconds)
             return
         }
 
         lexicon.finishPhraseUtterance()
+        vault.finishUtterance()
         lastProcessedClause = ""
+        lastRecalledVaultId = nil
 
-        // 2. Reuse already-finished sentence translation for this exact clause
+        // 2. Reuse already-finished sentence translation for this exact clause (anti-flicker)
         if lastTranslatedSentence == clause, let existing = currentSubtitle,
            (existing.tier == .idiomaticSentence || existing.tier == .offlineSentence || existing.tier == .onlineSentence) {
-            currentSubtitle = SubtitlePayload(
-                sourceChinese: existing.sourceChinese,
-                englishRaw: existing.englishRaw,
-                tier: existing.tier,
-                scene: scene,
-                isAfterglow: true,
-                isStreaming: false
+            emitIfChanged(
+                SubtitlePayload(
+                    sourceChinese: existing.sourceChinese,
+                    englishRaw: existing.englishRaw,
+                    tier: existing.tier,
+                    scene: scene,
+                    isAfterglow: true,
+                    isStreaming: false
+                ),
+                visible: true
             )
-            isVisible = true
             scheduleIdleHide(after: settings.displayDurationSeconds)
             return
         }
 
-        // 3. Single short word that exists directly in L1 dictionary -> show immediately without network wait
+        // 3. Single short word that exists directly in L1 dictionary -> show immediately
         let cleaned = LocalLexicon.normalizeClause(clause)
         if PrivacyShield.chineseCharacterCount(cleaned) <= 4,
            let directWord = lexicon.matchTrailingWord(in: cleaned, filterStopwords: false),
            directWord.chinese == cleaned {
             sentenceTask?.cancel()
-            currentSubtitle = SubtitlePayload(
-                sourceChinese: directWord.chinese,
-                englishRaw: directWord.gloss,
-                tier: .word,
-                scene: scene,
-                isAfterglow: true,
-                isStreaming: false
+            emitIfChanged(
+                SubtitlePayload(
+                    sourceChinese: directWord.chinese,
+                    englishRaw: directWord.gloss,
+                    tier: .word,
+                    scene: scene,
+                    isAfterglow: true,
+                    isStreaming: false
+                ),
+                visible: true
             )
-            isVisible = true
             lastTranslatedSentence = clause
             scheduleIdleHide(after: settings.displayDurationSeconds)
             return
         }
 
-        // 4. Immediately show a crisp word preview while the full-sentence translation resolves (~150ms)
-        if let previewWord = lexicon.matchTrailingWord(in: cleaned, filterStopwords: false) {
-            currentSubtitle = SubtitlePayload(
-                sourceChinese: cleaned,
-                englishRaw: previewWord.gloss,
-                tier: .word,
-                scene: scene,
-                isAfterglow: true,
-                isStreaming: true
-            )
-            isVisible = true
-        } else {
-            currentSubtitle = SubtitlePayload(
-                sourceChinese: cleaned,
-                englishRaw: "Translating…",
-                tier: .onlineSentence,
-                scene: scene,
-                isAfterglow: true,
-                isStreaming: true
-            )
-            isVisible = true
+        // 4. Only show subtle streaming placeholder when an async engine will actually run (prevents flicker!)
+        let willRunAsync = settings.isLLMConfigured ||
+            (settings.enableAppleOfflineL2 && appleTranslator.status == .installed) ||
+            (!settings.localOnlyMode && settings.enableFreeOnlineFallback)
+        if willRunAsync {
+            if let previewWord = lexicon.matchTrailingWord(in: cleaned, filterStopwords: false) {
+                emitIfChanged(
+                    SubtitlePayload(
+                        sourceChinese: cleaned,
+                        englishRaw: previewWord.gloss,
+                        tier: .word,
+                        scene: scene,
+                        isAfterglow: true,
+                        isStreaming: true
+                    ),
+                    visible: true
+                )
+            } else if !isVisible {
+                emitIfChanged(
+                    SubtitlePayload(
+                        sourceChinese: cleaned,
+                        englishRaw: "Translating…",
+                        tier: .onlineSentence,
+                        scene: scene,
+                        isAfterglow: true,
+                        isStreaming: true
+                    ),
+                    visible: true
+                )
+            }
         }
 
         runSentenceTranslation(clause: clause, scene: scene, isAfterglow: true)
+    }
+
+    @discardableResult
+    public func saveCurrentExpression() -> Bool {
+        guard isVisible, let payload = currentSubtitle else { return false }
+        let plain = payload.segments.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !plain.isEmpty, plain != "Translating…" else { return false }
+        let added = vault.saveExpression(
+            chinese: payload.sourceChinese,
+            englishRaw: payload.englishRaw,
+            scene: payload.scene
+        )
+        flashActionToast(added ? "已收藏 ★" : "已在表达库 ★")
+        return added
     }
 
     public func hideImmediately() {
@@ -268,9 +389,9 @@ public final class TranslationPipeline: ObservableObject {
         hideTimerTask?.cancel()
         isVisible = false
         lastProcessedClause = ""
+        lastRecalledVaultId = nil
     }
 
-    /// Refreshes the countdown timer whenever the user adjusts display duration or pinned mode.
     public func refreshActiveDisplayTimer() {
         guard isVisible else { return }
         scheduleIdleHide(after: settings.displayDurationSeconds)
@@ -282,22 +403,23 @@ public final class TranslationPipeline: ObservableObject {
         let en = phrase?.englishVariant ?? "I've [[got this covered]]."
         lexicon.finishPhraseUtterance()
         isCommitInFlight = true
-        currentSubtitle = SubtitlePayload(
-            sourceChinese: sample,
-            englishRaw: en,
-            tier: .phrase,
-            scene: .work,
-            isAfterglow: true,
-            isStreaming: false
+        emitIfChanged(
+            SubtitlePayload(
+                sourceChinese: sample,
+                englishRaw: en,
+                tier: .phrase,
+                scene: .work,
+                isAfterglow: true,
+                isStreaming: false
+            ),
+            visible: true
         )
-        isVisible = true
         scheduleIdleHide(after: settings.displayDurationSeconds)
     }
 
     public func setPreviewPayload(_ payload: SubtitlePayload) {
         hideTimerTask?.cancel()
-        currentSubtitle = payload
-        isVisible = true
+        emitIfChanged(payload, visible: true)
     }
 
     public func currentPlainEnglish() -> String? {
@@ -318,7 +440,10 @@ public final class TranslationPipeline: ObservableObject {
     }
 
     public func activeContextTurns(for appKey: String) -> [ContextTurn] {
-        guard settings.enableContextMemory else { return [] }
+        guard settings.enableContextMemory else {
+            if !contextHistory.isEmpty { clearContextHistory() }
+            return []
+        }
         if appKey != contextAppKey || Date().timeIntervalSince(contextLastUpdated) > 180 {
             return []
         }
@@ -326,6 +451,7 @@ public final class TranslationPipeline: ObservableObject {
     }
 
     public func recordContextTurn(chinese: String, english: String, appKey: String) {
+        guard settings.enableContextMemory else { return }
         let zh = chinese.trimmingCharacters(in: .whitespacesAndNewlines)
         let en = english.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !zh.isEmpty, !en.isEmpty, !PrivacyShield.isSensitiveText(zh) else { return }
@@ -364,7 +490,6 @@ public final class TranslationPipeline: ObservableObject {
 
     private func runSentenceTranslation(clause: String, scene: SceneKind, isAfterglow: Bool) {
         sentenceTask?.cancel()
-        // Never let an older fade timer dismiss the box while a fresh translation is actively in flight!
         hideTimerTask?.cancel()
         let cleanedSource = LocalLexicon.normalizeClause(clause)
         guard !cleanedSource.isEmpty else { return }
@@ -372,7 +497,7 @@ public final class TranslationPipeline: ObservableObject {
         sentenceTask = Task { [weak self] in
             guard let self else { return }
 
-            // Tier L3: Streaming LLM idiomatic translation (if user enabled & configured)
+            // Tier L3: Streaming LLM idiomatic translation (blocked in localOnlyMode unless Ollama loopback)
             if self.settings.isLLMConfigured {
                 let config = LLMConfig(
                     baseURL: self.settings.llmBaseURL,
@@ -394,15 +519,17 @@ public final class TranslationPipeline: ObservableObject {
                         if !partial.isEmpty {
                             receivedAny = true
                             latest = partial
-                            self.currentSubtitle = SubtitlePayload(
-                                sourceChinese: cleanedSource,
-                                englishRaw: partial,
-                                tier: .idiomaticSentence,
-                                scene: scene,
-                                isAfterglow: isAfterglow,
-                                isStreaming: true
+                            self.emitIfChanged(
+                                SubtitlePayload(
+                                    sourceChinese: cleanedSource,
+                                    englishRaw: partial,
+                                    tier: .idiomaticSentence,
+                                    scene: scene,
+                                    isAfterglow: isAfterglow,
+                                    isStreaming: true
+                                ),
+                                visible: true
                             )
-                            self.isVisible = true
                         }
                     }
                     if receivedAny && !Task.isCancelled {
@@ -416,8 +543,7 @@ public final class TranslationPipeline: ObservableObject {
                             isAfterglow: isAfterglow,
                             isStreaming: false
                         )
-                        self.currentSubtitle = finalPayload
-                        self.isVisible = true
+                        self.emitIfChanged(finalPayload, visible: true)
                         self.recordContextTurn(
                             chinese: cleanedSource,
                             english: finalPayload.segments.map(\.text).joined(),
@@ -433,7 +559,7 @@ public final class TranslationPipeline: ObservableObject {
                 }
             }
 
-            // Tier L2: Apple on-device free offline translation (enhanced with colloquial slang handling)
+            // Tier L2: Apple on-device free offline translation (always allowed in localOnlyMode!)
             if self.settings.enableAppleOfflineL2 && self.appleTranslator.status == .installed {
                 if let translated = await ColloquialEnhancer.translateEnhanced(
                     cleanedSource,
@@ -444,22 +570,24 @@ public final class TranslationPipeline: ObservableObject {
                     }
                 ), !translated.isEmpty, !Task.isCancelled {
                     self.lastTranslatedSentence = clause
-                    self.currentSubtitle = SubtitlePayload(
-                        sourceChinese: cleanedSource,
-                        englishRaw: translated,
-                        tier: .offlineSentence,
-                        scene: scene,
-                        isAfterglow: isAfterglow,
-                        isStreaming: false
+                    self.emitIfChanged(
+                        SubtitlePayload(
+                            sourceChinese: cleanedSource,
+                            englishRaw: translated,
+                            tier: .offlineSentence,
+                            scene: scene,
+                            isAfterglow: isAfterglow,
+                            isStreaming: false
+                        ),
+                        visible: true
                     )
-                    self.isVisible = true
                     self.scheduleIdleHide(after: self.settings.displayDurationSeconds)
                     return
                 }
             }
 
-            // Tier L2.5: Zero-config free online sentence translation fallback (enhanced with colloquial slang handling)
-            if self.settings.enableFreeOnlineFallback {
+            // Tier L2.5: Zero-config free online sentence translation fallback (respects localOnlyMode!)
+            if !self.settings.localOnlyMode && self.settings.enableFreeOnlineFallback {
                 if let translated = await ColloquialEnhancer.translateEnhanced(
                     cleanedSource,
                     lexicon: self.lexicon,
@@ -469,15 +597,17 @@ public final class TranslationPipeline: ObservableObject {
                     }
                 ), !translated.isEmpty, !Task.isCancelled {
                     self.lastTranslatedSentence = clause
-                    self.currentSubtitle = SubtitlePayload(
-                        sourceChinese: cleanedSource,
-                        englishRaw: translated,
-                        tier: .onlineSentence,
-                        scene: scene,
-                        isAfterglow: isAfterglow,
-                        isStreaming: false
+                    self.emitIfChanged(
+                        SubtitlePayload(
+                            sourceChinese: cleanedSource,
+                            englishRaw: translated,
+                            tier: .onlineSentence,
+                            scene: scene,
+                            isAfterglow: isAfterglow,
+                            isStreaming: false
+                        ),
+                        visible: true
                     )
-                    self.isVisible = true
                     self.scheduleIdleHide(after: self.settings.displayDurationSeconds)
                     return
                 }
@@ -487,15 +617,17 @@ public final class TranslationPipeline: ObservableObject {
             if !Task.isCancelled {
                 if let keywordGloss = self.lexicon.extractSentenceKeywordsGloss(in: cleanedSource) {
                     self.lastTranslatedSentence = clause
-                    self.currentSubtitle = SubtitlePayload(
-                        sourceChinese: cleanedSource,
-                        englishRaw: keywordGloss,
-                        tier: .word,
-                        scene: scene,
-                        isAfterglow: isAfterglow,
-                        isStreaming: false
+                    self.emitIfChanged(
+                        SubtitlePayload(
+                            sourceChinese: cleanedSource,
+                            englishRaw: keywordGloss,
+                            tier: .word,
+                            scene: scene,
+                            isAfterglow: isAfterglow,
+                            isStreaming: false
+                        ),
+                        visible: true
                     )
-                    self.isVisible = true
                     self.scheduleIdleHide(after: self.settings.displayDurationSeconds)
                 } else if self.currentSubtitle?.englishRaw == "Translating…" {
                     self.isVisible = false
@@ -505,10 +637,18 @@ public final class TranslationPipeline: ObservableObject {
         }
     }
 
+    private func emitIfChanged(_ payload: SubtitlePayload, visible: Bool) {
+        if currentSubtitle != payload {
+            currentSubtitle = payload
+        }
+        if isVisible != visible {
+            isVisible = visible
+        }
+    }
+
     private func scheduleIdleHide(after seconds: Double) {
         hideTimerTask?.cancel()
         if settings.keepSubtitlePinned {
-            // Stay pinned until the next input or manual pause
             return
         }
         let clamped = max(1.5, seconds)
@@ -523,5 +663,13 @@ public final class TranslationPipeline: ObservableObject {
     private static func endsWithSentencePunctuation(_ text: String) -> Bool {
         guard let last = text.last else { return false }
         return "。！？!?；;\n".contains(last)
+    }
+
+    /// Detects un-committed Latin pinyin composing input (e.g., "wo'xiang" / "kangshen") so IME composition never flickers the subtitle.
+    public static func looksLikePinyinComposing(_ text: String) -> Bool {
+        guard !text.isEmpty, !PrivacyShield.containsChinese(text), text.count <= 32 else { return false }
+        return text.unicodeScalars.allSatisfy { sc in
+            (sc.value >= 97 && sc.value <= 122) || sc == "'" || sc == " "
+        }
     }
 }

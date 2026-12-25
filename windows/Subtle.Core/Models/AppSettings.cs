@@ -144,6 +144,8 @@ public sealed class AppSettings : INotifyPropertyChanged
 
     private string? _storagePath;
 
+    public const string DefaultWindowsWhitelistText = "WeChat, 微信, Feishu, 飞书, Lark, DingTalk, 钉钉, QQ, Notion, Code";
+
     private bool _isEnabled = true;
     private bool _hasCompletedOnboarding;
     private DisplayStyle _displayStyle = DisplayStyle.MovieBar;
@@ -160,12 +162,18 @@ public sealed class AppSettings : INotifyPropertyChanged
     private bool _enableContextMemory = true;
     private bool _enableBorrowHotkeys = true;
     private bool _showChineseSource = true;
+    private bool _localOnlyMode = true;
+    private bool _useAppWhitelist;
+    private string _appWhitelistText = DefaultWindowsWhitelistText;
+    private bool _enableWeeklyReviewReminder;
+    private long _lastWeeklyReviewMs;
     private bool _enableFreeOnlineFallback = true;
     private bool _enableLLML3;
     private LLMPreset _llmPreset = LLMPreset.DeepSeek;
     private string _llmBaseUrl = "https://api.deepseek.com/v1";
     private string _llmModel = "deepseek-chat";
-    private string _llmApiKey = "";
+    private string _llmApiKeyProtected = "";
+    private string _llmApiKeyPlain = "";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -185,6 +193,11 @@ public sealed class AppSettings : INotifyPropertyChanged
     public bool EnableContextMemory { get => _enableContextMemory; set => SetField(ref _enableContextMemory, value); }
     public bool EnableBorrowHotkeys { get => _enableBorrowHotkeys; set => SetField(ref _enableBorrowHotkeys, value); }
     public bool ShowChineseSource { get => _showChineseSource; set => SetField(ref _showChineseSource, value); }
+    public bool LocalOnlyMode { get => _localOnlyMode; set => SetField(ref _localOnlyMode, value); }
+    public bool UseAppWhitelist { get => _useAppWhitelist; set => SetField(ref _useAppWhitelist, value); }
+    public string AppWhitelistText { get => _appWhitelistText; set => SetField(ref _appWhitelistText, value); }
+    public bool EnableWeeklyReviewReminder { get => _enableWeeklyReviewReminder; set => SetField(ref _enableWeeklyReviewReminder, value); }
+    public long LastWeeklyReviewMs { get => _lastWeeklyReviewMs; set => SetField(ref _lastWeeklyReviewMs, value); }
     public bool EnableFreeOnlineFallback { get => _enableFreeOnlineFallback; set => SetField(ref _enableFreeOnlineFallback, value); }
     public bool EnableLLML3 { get => _enableLLML3; set => SetField(ref _enableLLML3, value); }
 
@@ -206,7 +219,61 @@ public sealed class AppSettings : INotifyPropertyChanged
 
     public string LlmBaseUrl { get => _llmBaseUrl; set => SetField(ref _llmBaseUrl, value); }
     public string LlmModel { get => _llmModel; set => SetField(ref _llmModel, value); }
-    public string LlmApiKey { get => _llmApiKey; set => SetField(ref _llmApiKey, value); }
+
+    /// <summary>DPAPI-encrypted credential stored in settings.json.</summary>
+    public string LlmApiKeyProtected
+    {
+        get => _llmApiKeyProtected;
+        set
+        {
+            _llmApiKeyProtected = value ?? "";
+            _llmApiKeyPlain = CredentialVault.Unprotect(_llmApiKeyProtected);
+        }
+    }
+
+    [JsonIgnore]
+    public string LlmApiKey
+    {
+        get => _llmApiKeyPlain;
+        set
+        {
+            var next = (value ?? "").Trim();
+            if (_llmApiKeyPlain == next) return;
+            _llmApiKeyPlain = next;
+            _llmApiKeyProtected = CredentialVault.Protect(next);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(LlmApiKey)));
+            Save();
+        }
+    }
+
+    [JsonIgnore]
+    public IReadOnlyList<string> ParsedWhitelistEntries =>
+        (_appWhitelistText ?? "")
+            .Split([',', '，', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Trim())
+            .Where(s => !string.IsNullOrEmpty(s))
+            .ToList();
+
+    [JsonIgnore]
+    public bool IsLocalLoopbackLlm
+    {
+        get
+        {
+            var lower = (LlmBaseUrl ?? "").Trim().ToLowerInvariant();
+            return LlmPreset == LLMPreset.Ollama || lower.Contains("127.0.0.1") || lower.Contains("localhost");
+        }
+    }
+
+    [JsonIgnore]
+    public bool IsWeeklyReviewDue
+    {
+        get
+        {
+            if (!EnableWeeklyReviewReminder) return false;
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            return (nowMs - LastWeeklyReviewMs) >= (7L * 24 * 3600 * 1000);
+        }
+    }
 
     [JsonIgnore]
     public bool IsLlmConfigured
@@ -214,6 +281,7 @@ public sealed class AppSettings : INotifyPropertyChanged
         get
         {
             if (!EnableLLML3) return false;
+            if (LocalOnlyMode && !IsLocalLoopbackLlm) return false;
             var urlOk = !string.IsNullOrWhiteSpace(LlmBaseUrl);
             var modelOk = !string.IsNullOrWhiteSpace(LlmModel);
             if (LlmPreset.RequiresApiKey())
@@ -234,11 +302,24 @@ public sealed class AppSettings : INotifyPropertyChanged
     {
         var target = path ?? DefaultStoragePath();
         AppSettings? loaded = null;
+        string? legacyPlainKey = null;
+        bool hadLocalOnlyField = false;
+
         if (File.Exists(target))
         {
             try
             {
                 var json = File.ReadAllText(target);
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("LocalOnlyMode", out _))
+                {
+                    hadLocalOnlyField = true;
+                }
+                if (doc.RootElement.TryGetProperty("LlmApiKey", out var legacyProp) &&
+                    legacyProp.ValueKind == JsonValueKind.String)
+                {
+                    legacyPlainKey = legacyProp.GetString();
+                }
                 loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
             }
             catch
@@ -249,6 +330,24 @@ public sealed class AppSettings : INotifyPropertyChanged
 
         var instance = loaded ?? new AppSettings();
         instance._storagePath = target;
+
+        var needsResave = false;
+        if (!hadLocalOnlyField && instance._enableLLML3)
+        {
+            instance._localOnlyMode = false;
+            needsResave = true;
+        }
+        if (!string.IsNullOrWhiteSpace(legacyPlainKey) && string.IsNullOrWhiteSpace(instance._llmApiKeyPlain))
+        {
+            // One-time transparent migration from legacy plaintext JSON key into Windows DPAPI
+            instance._llmApiKeyPlain = legacyPlainKey.Trim();
+            instance._llmApiKeyProtected = CredentialVault.Protect(instance._llmApiKeyPlain);
+            needsResave = true;
+        }
+        if (needsResave)
+        {
+            instance.Save();
+        }
         return instance;
     }
 

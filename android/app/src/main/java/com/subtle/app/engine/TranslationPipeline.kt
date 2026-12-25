@@ -20,6 +20,7 @@ class TranslationPipeline(
     val sceneDetector: AppSceneDetector,
     val freeOnlineTranslator: FreeOnlineTranslator = FreeOnlineTranslator(),
     val llmTranslator: LLMTranslator = LLMTranslator(null),
+    val vault: PersonalVault = PersonalVault(null),
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main
 ) {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -44,6 +45,7 @@ class TranslationPipeline(
 
     private var lastProcessedClause: String = ""
     private var lastTranslatedSentence: String = ""
+    private var lastRecalledVaultId: String? = null
     private var isCommitInFlight: Boolean = false
 
     private val contextHistory = ArrayList<ContextTurn>(2)
@@ -59,17 +61,36 @@ class TranslationPipeline(
         stateListeners.remove(listener)
     }
 
+    @Synchronized
+    fun clearContextHistory() {
+        contextHistory.clear()
+        contextAppKey = ""
+        contextLastUpdatedMs = 0L
+    }
+
     fun handleHomeOrScreenOff() {
-        // Tuck overlay away cleanly when returning to Android Launcher or locking the phone
+        clearContextHistory()
         hideImmediately()
     }
 
     fun handleTypingUpdate(
         rawClause: String,
         packageName: String?,
-        isPasswordField: Boolean
+        isPasswordField: Boolean,
+        bypassWhitelist: Boolean = false
     ) {
-        if (!settings.isEnabled || isPasswordField || sceneDetector.isIgnored(packageName)) {
+        if (!settings.isEnabled) {
+            clearContextHistory()
+            hideImmediately()
+            return
+        }
+        val allowed = if (bypassWhitelist) {
+            !sceneDetector.isIgnored(packageName)
+        } else {
+            sceneDetector.isAllowed(packageName, settings.useAppWhitelist, settings.parsedWhitelistEntries)
+        }
+        if (isPasswordField || !allowed) {
+            clearContextHistory()
             hideImmediately()
             return
         }
@@ -77,11 +98,17 @@ class TranslationPipeline(
         val clause = rawClause.trim()
         if (clause.isEmpty()) {
             lexicon.finishPhraseUtterance()
+            vault.finishUtterance()
             lastProcessedClause = ""
+            lastRecalledVaultId = null
             if (isCommitInFlight || currentSubtitle?.isAfterglow == true || settings.keepSubtitlePinned) {
                 return
             }
             scheduleIdleHide(settings.displayDurationSeconds)
+            return
+        }
+
+        if (looksLikePinyinComposing(clause)) {
             return
         }
 
@@ -94,6 +121,7 @@ class TranslationPipeline(
         }
 
         if (PrivacyShield.isSensitiveText(clause)) {
+            clearContextHistory()
             hideImmediately()
             return
         }
@@ -113,11 +141,28 @@ class TranslationPipeline(
         hideJob?.cancel()
         pauseJob?.cancel()
 
+        // Step 0: Personal Vault natural reappearance (< 1ms)
+        val recalled = vault.matchForNaturalRecall(clause)
+        if (recalled != null) {
+            sentenceJob?.cancel()
+            emitIfChanged(
+                SubtitlePayload.create(recalled.expression.chinese, recalled.expression.english, DisplayTier.SAVED, scene),
+                true
+            )
+            if (lastRecalledVaultId != recalled.expression.id) {
+                lastRecalledVaultId = recalled.expression.id
+                vault.markRecalled(recalled.expression.id)
+            }
+            lastTranslatedSentence = clause
+            scheduleIdleHide(settings.displayDurationSeconds)
+            return
+        }
+
         // Step 1: Curated colloquial phrase bank (<5ms, silent rotation)
         val phrase = lexicon.matchPhrase(clause)
         if (phrase != null) {
             sentenceJob?.cancel()
-            emit(SubtitlePayload.create(phrase.chinese, phrase.englishVariant, DisplayTier.PHRASE, scene), true)
+            emitIfChanged(SubtitlePayload.create(phrase.chinese, phrase.englishVariant, DisplayTier.PHRASE, scene), true)
             lastTranslatedSentence = clause
             scheduleIdleHide(settings.displayDurationSeconds)
             return
@@ -126,28 +171,40 @@ class TranslationPipeline(
         // Step 2: Trailing word lookup (<5ms, particle-aware, noise-filtered)
         val word = lexicon.matchTrailingWord(clause, settings.enableStopwordFilter)
         if (word != null && lastTranslatedSentence != clause) {
-            emit(SubtitlePayload.create(word.chinese, word.gloss, DisplayTier.WORD, scene), true)
+            emitIfChanged(SubtitlePayload.create(word.chinese, word.gloss, DisplayTier.WORD, scene), true)
             scheduleIdleHide(settings.displayDurationSeconds)
         }
 
         // Step 3: Sentence translation on punctuation or pause debounce
         if (PrivacyShield.chineseCharacterCount(clause) >= 3) {
             val endedByPunct = endsWithSentencePunctuation(clause)
-            val usingFreeOnline = !settings.isLlmConfigured && settings.enableFreeOnlineFallback
-            val minPause = if (usingFreeOnline) maxOf(settings.pauseTriggerMs, 900L) else settings.pauseTriggerMs
-            val delayMs = if (endedByPunct) 140L else maxOf(300L, minPause)
+            val usingFreeOnline = !settings.localOnlyMode && !settings.isLlmConfigured && settings.enableFreeOnlineFallback
+            val minPause = if (usingFreeOnline) maxOf(settings.pauseTriggerMs, 850L) else settings.pauseTriggerMs
+            val delayMs = if (endedByPunct) 120L else maxOf(260L, minPause)
             scheduleSentenceTranslation(clause, scene, delayMs, isAfterglow = false)
         }
     }
 
     fun handleCommitOrSend(
         committedClause: String,
-        packageName: String?
+        packageName: String?,
+        bypassWhitelist: Boolean = false
     ) {
-        if (!settings.isEnabled || sceneDetector.isIgnored(packageName)) return
+        if (!settings.isEnabled) return
+        val allowed = if (bypassWhitelist) {
+            !sceneDetector.isIgnored(packageName)
+        } else {
+            sceneDetector.isAllowed(packageName, settings.useAppWhitelist, settings.parsedWhitelistEntries)
+        }
+        if (!allowed) return
 
         val clause = committedClause.trim()
-        if (clause.isEmpty() || !PrivacyShield.containsChinese(clause) || PrivacyShield.isSensitiveText(clause)) {
+        if (clause.isEmpty() || !PrivacyShield.containsChinese(clause)) {
+            return
+        }
+        if (PrivacyShield.isSensitiveText(clause)) {
+            clearContextHistory()
+            hideImmediately()
             return
         }
 
@@ -163,6 +220,30 @@ class TranslationPipeline(
         pauseJob?.cancel()
         hideJob?.cancel()
 
+        val recalled = vault.matchForNaturalRecall(clause)
+        if (recalled != null) {
+            sentenceJob?.cancel()
+            val payload = SubtitlePayload.create(
+                recalled.expression.chinese,
+                recalled.expression.english,
+                DisplayTier.SAVED,
+                scene,
+                isAfterglow = true
+            )
+            emitIfChanged(payload, true)
+            if (lastRecalledVaultId != recalled.expression.id) {
+                vault.markRecalled(recalled.expression.id)
+            }
+            recordContextTurn(recalled.expression.chinese, recalled.expression.plainEnglish, activeAppKey)
+            vault.finishUtterance()
+            lexicon.finishPhraseUtterance()
+            lastProcessedClause = ""
+            lastRecalledVaultId = null
+            lastTranslatedSentence = clause
+            scheduleIdleHide(settings.displayDurationSeconds)
+            return
+        }
+
         val phrase = lexicon.matchPhrase(clause)
         if (phrase != null) {
             sentenceJob?.cancel()
@@ -173,23 +254,27 @@ class TranslationPipeline(
                 scene,
                 isAfterglow = true
             )
-            emit(payload, true)
+            emitIfChanged(payload, true)
             recordContextTurn(phrase.chinese, payload.segments.joinToString("") { it.text }, activeAppKey)
             lexicon.finishPhraseUtterance()
+            vault.finishUtterance()
             lastProcessedClause = ""
+            lastRecalledVaultId = null
             lastTranslatedSentence = clause
             scheduleIdleHide(settings.displayDurationSeconds)
             return
         }
 
         lexicon.finishPhraseUtterance()
+        vault.finishUtterance()
         lastProcessedClause = ""
+        lastRecalledVaultId = null
 
         val existing = currentSubtitle
         if (lastTranslatedSentence == clause && existing != null &&
             (existing.tier == DisplayTier.IDIOMATIC_SENTENCE || existing.tier == DisplayTier.ONLINE_SENTENCE)
         ) {
-            emit(existing.copy(isAfterglow = true, isStreaming = false, scene = scene), true)
+            emitIfChanged(existing.copy(isAfterglow = true, isStreaming = false, scene = scene), true)
             scheduleIdleHide(settings.displayDurationSeconds)
             return
         }
@@ -199,27 +284,54 @@ class TranslationPipeline(
             val directWord = lexicon.matchTrailingWord(cleaned, filterStopwords = false)
             if (directWord != null && directWord.chinese == cleaned) {
                 sentenceJob?.cancel()
-                emit(SubtitlePayload.create(directWord.chinese, directWord.gloss, DisplayTier.WORD, scene, isAfterglow = true), true)
+                emitIfChanged(SubtitlePayload.create(directWord.chinese, directWord.gloss, DisplayTier.WORD, scene, isAfterglow = true), true)
                 lastTranslatedSentence = clause
                 scheduleIdleHide(settings.displayDurationSeconds)
                 return
             }
         }
 
-        val previewWord = lexicon.matchTrailingWord(cleaned, filterStopwords = false)
-        emit(
-            SubtitlePayload.create(
-                sourceChinese = cleaned,
-                englishRaw = previewWord?.gloss ?: "Translating…",
-                tier = if (previewWord != null) DisplayTier.WORD else DisplayTier.ONLINE_SENTENCE,
-                scene = scene,
-                isAfterglow = true,
-                isStreaming = true
-            ),
-            true
-        )
+        val willRunAsync = settings.isLlmConfigured || (!settings.localOnlyMode && settings.enableFreeOnlineFallback)
+        if (willRunAsync) {
+            val previewWord = lexicon.matchTrailingWord(cleaned, filterStopwords = false)
+            if (previewWord != null) {
+                emitIfChanged(
+                    SubtitlePayload.create(
+                        sourceChinese = cleaned,
+                        englishRaw = previewWord.gloss,
+                        tier = DisplayTier.WORD,
+                        scene = scene,
+                        isAfterglow = true,
+                        isStreaming = true
+                    ),
+                    true
+                )
+            } else if (!isVisible) {
+                emitIfChanged(
+                    SubtitlePayload.create(
+                        sourceChinese = cleaned,
+                        englishRaw = "Translating…",
+                        tier = DisplayTier.ONLINE_SENTENCE,
+                        scene = scene,
+                        isAfterglow = true,
+                        isStreaming = true
+                    ),
+                    true
+                )
+            }
+        }
 
         runSentenceTranslation(clause, scene, isAfterglow = true)
+    }
+
+    fun saveCurrentExpression(): Boolean {
+        val payload = currentSubtitle ?: return false
+        if (!isVisible) return false
+        val plain = currentPlainEnglish() ?: return false
+        if (plain.isEmpty()) return false
+        val added = vault.saveExpression(payload.sourceChinese, payload.englishRaw, payload.scene)
+        flashActionToast(if (added) "已收藏 ★" else "已在表达库 ★")
+        return added
     }
 
     fun hideImmediately() {
@@ -228,7 +340,8 @@ class TranslationPipeline(
         sentenceJob?.cancel()
         hideJob?.cancel()
         lastProcessedClause = ""
-        emit(currentSubtitle, false)
+        lastRecalledVaultId = null
+        emitIfChanged(currentSubtitle, false)
     }
 
     fun refreshActiveDisplayTimer() {
@@ -242,7 +355,7 @@ class TranslationPipeline(
         val en = phrase?.englishVariant ?: "I've [[got this covered]]."
         lexicon.finishPhraseUtterance()
         isCommitInFlight = true
-        emit(SubtitlePayload.create(sample, en, DisplayTier.PHRASE, SceneKind.WORK, isAfterglow = true), true)
+        emitIfChanged(SubtitlePayload.create(sample, en, DisplayTier.PHRASE, SceneKind.WORK, isAfterglow = true), true)
         scheduleIdleHide(settings.displayDurationSeconds)
     }
 
@@ -266,7 +379,10 @@ class TranslationPipeline(
 
     @Synchronized
     fun activeContextTurns(appKey: String): List<ContextTurn> {
-        if (!settings.enableContextMemory) return emptyList()
+        if (!settings.enableContextMemory) {
+            clearContextHistory()
+            return emptyList()
+        }
         val now = System.currentTimeMillis()
         if (appKey != contextAppKey || (now - contextLastUpdatedMs) > 180_000L) {
             return emptyList()
@@ -276,6 +392,7 @@ class TranslationPipeline(
 
     @Synchronized
     fun recordContextTurn(chinese: String, english: String, appKey: String) {
+        if (!settings.enableContextMemory) return
         val zh = chinese.trim()
         val en = english.trim()
         if (zh.isEmpty() || en.isEmpty() || PrivacyShield.isSensitiveText(zh)) return
@@ -317,7 +434,7 @@ class TranslationPipeline(
         if (cleanedSource.isEmpty()) return
 
         sentenceJob = scope.launch {
-            // Tier L3: AI LLM idiomatic translation
+            // Tier L3: AI LLM idiomatic translation (blocked in localOnlyMode unless local loopback)
             if (settings.isLlmConfigured) {
                 val config = LLMConfig(settings.llmBaseUrl, settings.llmModel, settings.llmApiKey)
                 val appKey = activeAppKey
@@ -329,7 +446,7 @@ class TranslationPipeline(
                         if (partial.isNotEmpty()) {
                             receivedAny = true
                             latest = partial
-                            emit(
+                            emitIfChanged(
                                 SubtitlePayload.create(
                                     cleanedSource,
                                     partial,
@@ -353,7 +470,7 @@ class TranslationPipeline(
                             isAfterglow = isAfterglow,
                             isStreaming = false
                         )
-                        emit(finalPayload, true)
+                        emitIfChanged(finalPayload, true)
                         recordContextTurn(cleanedSource, finalPayload.segments.joinToString("") { it.text }, appKey)
                         scheduleIdleHide(settings.displayDurationSeconds)
                         return@launch
@@ -365,8 +482,8 @@ class TranslationPipeline(
                 }
             }
 
-            // Tier L2.5: Enhanced free online sentence fallback
-            if (settings.enableFreeOnlineFallback) {
+            // Tier L2.5: Enhanced free online sentence fallback (respects localOnlyMode!)
+            if (!settings.localOnlyMode && settings.enableFreeOnlineFallback) {
                 try {
                     val translated = ColloquialEnhancer.translateEnhanced(
                         cleanedSource,
@@ -375,7 +492,7 @@ class TranslationPipeline(
 
                     if (!translated.isNullOrEmpty()) {
                         lastTranslatedSentence = clause
-                        emit(
+                        emitIfChanged(
                             SubtitlePayload.create(
                                 cleanedSource,
                                 translated,
@@ -399,14 +516,14 @@ class TranslationPipeline(
             val kw = lexicon.extractSentenceKeywordsGloss(cleanedSource)
             if (!kw.isNullOrEmpty()) {
                 lastTranslatedSentence = clause
-                emit(
+                emitIfChanged(
                     SubtitlePayload.create(cleanedSource, kw, DisplayTier.WORD, scene, isAfterglow = isAfterglow),
                     true
                 )
                 scheduleIdleHide(settings.displayDurationSeconds)
             } else if (currentSubtitle?.englishRaw == "Translating…") {
                 isCommitInFlight = false
-                emit(currentSubtitle, false)
+                emitIfChanged(currentSubtitle, false)
             }
         }
     }
@@ -418,11 +535,12 @@ class TranslationPipeline(
         hideJob = scope.launch {
             delay(ms)
             isCommitInFlight = false
-            emit(currentSubtitle, false)
+            emitIfChanged(currentSubtitle, false)
         }
     }
 
-    private fun emit(payload: SubtitlePayload?, visible: Boolean) {
+    private fun emitIfChanged(payload: SubtitlePayload?, visible: Boolean) {
+        if (currentSubtitle == payload && isVisible == visible) return
         currentSubtitle = payload
         isVisible = visible
         notifyListeners()
@@ -441,6 +559,14 @@ class TranslationPipeline(
         private fun endsWithSentencePunctuation(text: String): Boolean {
             if (text.isEmpty()) return false
             return "。！？!?；;\n".contains(text.last())
+        }
+
+        fun looksLikePinyinComposing(text: String): Boolean {
+            if (text.isEmpty() || text.length > 32 || PrivacyShield.containsChinese(text)) return false
+            for (ch in text) {
+                if (!(ch in 'a'..'z' || ch == '\'' || ch == ' ')) return false
+            }
+            return true
         }
     }
 }

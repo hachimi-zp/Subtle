@@ -4,6 +4,7 @@ import com.subtle.app.engine.ColloquialEnhancer
 import com.subtle.app.engine.FreeOnlineTranslator
 import com.subtle.app.engine.LLMTranslator
 import com.subtle.app.engine.LocalLexicon
+import com.subtle.app.engine.PersonalVault
 import com.subtle.app.engine.PrivacyShield
 import com.subtle.app.engine.TranslationPipeline
 import com.subtle.app.model.AppSceneDetector
@@ -157,6 +158,39 @@ class EngineTest {
         // Returning to phone launcher tucks overlay away cleanly
         pipeline.handleHomeOrScreenOff()
         assertFalse(pipeline.isVisible)
+        assertEquals(0, pipeline.activeContextTurns("com.tencent.mm").size)
         assertNotNull(LLMPreset.ZHIPU.apiKeyPortalUrl)
+
+        // P0 & P1 checks: default local-only mode, whitelist vs blacklist, IME pinyin guard, PersonalVault natural recall & weekly review
+        assertTrue(AppSettings().localOnlyMode)
+        assertTrue(detector.isAllowed("com.tencent.mm", useWhitelist = true, listOf("com.tencent.mm", "com.ss.android.lark")))
+        assertFalse(detector.isAllowed("com.android.chrome", useWhitelist = true, listOf("com.tencent.mm", "com.ss.android.lark")))
+        assertFalse(detector.isAllowed("com.eg.android.AlipayGphone", useWhitelist = true, listOf("com.eg.android.AlipayGphone")))
+
+        assertTrue(TranslationPipeline.looksLikePinyinComposing("wo'xiang"))
+        assertFalse(TranslationPipeline.looksLikePinyinComposing("我想"))
+
+        val tmpVaultFile = File.createTempFile("subtle_vault_test_", ".json")
+        try {
+            val vault = PersonalVault(tmpVaultFile)
+            val vPipeline = TranslationPipeline(
+                settings = settings,
+                lexicon = lexicon,
+                sceneDetector = detector,
+                vault = vault,
+                mainDispatcher = Dispatchers.Unconfined
+            )
+            assertTrue(vault.saveExpression("先同步一下进度", "Let's [[sync up]] on the progress.", SceneKind.WORK))
+            assertFalse(vault.saveExpression("先同步一下进度", "Let's sync up on the progress.", SceneKind.WORK))
+            assertTrue(vault.saveExpression("先同步一下进度", "Quick [[heads-up]] on where we stand.", SceneKind.WORK))
+            assertEquals(2, vault.weeklyReviewItems(5).size)
+
+            vPipeline.handleTypingUpdate("先同步一下进度", "com.ss.android.lark", isPasswordField = false, bypassWhitelist = true)
+            assertEquals(DisplayTier.SAVED, vPipeline.currentSubtitle?.tier)
+            vPipeline.handleTypingUpdate("先同步一下进度吧", "com.ss.android.lark", isPasswordField = false, bypassWhitelist = true)
+            assertEquals(DisplayTier.SAVED, vPipeline.currentSubtitle?.tier)
+        } finally {
+            tmpVaultFile.delete()
+        }
     }
 }

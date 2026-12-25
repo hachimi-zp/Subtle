@@ -53,11 +53,13 @@ public partial class MainWindow : Window
             if (visible && payload is not null)
             {
                 LiveStripText.Text = string.Concat(payload.Segments.Select(s => s.Text));
+                SaveSubBtn.Visibility = Visibility.Visible;
                 HideSubBtn.Visibility = Visibility.Visible;
             }
             else
             {
                 LiveStripText.Text = "等待输入中文… 翻译结果会持续显示在屏幕底部";
+                SaveSubBtn.Visibility = Visibility.Collapsed;
                 HideSubBtn.Visibility = Visibility.Collapsed;
             }
         });
@@ -74,12 +76,27 @@ public partial class MainWindow : Window
         {
             var engine = s.IsLlmConfigured
                 ? $"精翻已开启 · {s.LlmModel}"
-                : (s.EnableFreeOnlineFallback ? "免费基础翻译（已增强口语）" : "纯本地词典与口头禅");
+                : (s.LocalOnlyMode
+                    ? "本机离线模式（词典 + 口头禅 + 表达库）"
+                    : (s.EnableFreeOnlineFallback ? "免费基础翻译（已增强口语）" : "纯本地词典与口头禅"));
             var dur = s.KeepSubtitlePinned ? "常驻" : $"{(int)s.DisplayDurationSeconds}秒";
             FooterStatusText.Text = $"{engine} · {dur}";
         }
 
-        FooterActionBtn.Content = s.IsLlmConfigured ? "打开设置 →" : "口语精翻推荐配 DeepSeek API →";
+        FooterActionBtn.Content = s.LocalOnlyMode
+            ? "切换联网 / AI 精翻 →"
+            : (s.IsLlmConfigured ? "打开设置 →" : "口语精翻推荐配 DeepSeek API →");
+
+        var weekly = _app.Pipeline.Vault.WeeklyReviewItems();
+        if (s.IsWeeklyReviewDue && weekly.Count > 0)
+        {
+            WeeklyReviewText.Text = $"★ 本周有 {weekly.Count} 句收藏表达值得再看一眼";
+            WeeklyReviewBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            WeeklyReviewBanner.Visibility = Visibility.Collapsed;
+        }
     }
 
     private string SimulatedProcessName()
@@ -95,7 +112,7 @@ public partial class MainWindow : Window
         PlaygroundPlaceholder.Visibility = string.IsNullOrEmpty(text) ? Visibility.Visible : Visibility.Collapsed;
         if (_suppressTextChanged) return;
 
-        _app.Pipeline.HandleTypingUpdate(text, SimulatedProcessName(), "Subtle Playground", isPasswordField: false);
+        _app.Pipeline.HandleTypingUpdate(text, SimulatedProcessName(), "Subtle Playground", isPasswordField: false, bypassWhitelist: true);
     }
 
     private void PlaygroundBox_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -119,7 +136,7 @@ public partial class MainWindow : Window
         _suppressTextChanged = false;
         PlaygroundPlaceholder.Visibility = Visibility.Visible;
 
-        _app.Pipeline.HandleCommitOrSend(sent, SimulatedProcessName(), "Subtle Playground");
+        _app.Pipeline.HandleCommitOrSend(sent, SimulatedProcessName(), "Subtle Playground", bypassWhitelist: true);
     }
 
     private void SampleChip_Click(object sender, RoutedEventArgs e)
@@ -138,7 +155,16 @@ public partial class MainWindow : Window
         SceneWork.IsChecked = parts[0] == "work";
         SceneTech.IsChecked = parts[0] == "tech";
 
-        _app.Pipeline.HandleCommitOrSend(parts[1], proc, "Subtle Sample");
+        _app.Pipeline.HandleCommitOrSend(parts[1], proc, "Subtle Sample", bypassWhitelist: true);
+    }
+
+    private void SaveSubBtn_Click(object sender, RoutedEventArgs e) => _app.Pipeline.SaveCurrentExpression();
+
+    private void WeeklyReviewBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _app.Settings.LastWeeklyReviewMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        WeeklyReviewBanner.Visibility = Visibility.Collapsed;
+        _app.OpenSettings(3);
     }
 
     private void HideSubBtn_Click(object sender, RoutedEventArgs e) => _app.Pipeline.HideImmediately();
@@ -154,6 +180,6 @@ public partial class MainWindow : Window
 
     private void FooterActionBtn_Click(object sender, RoutedEventArgs e)
     {
-        _app.OpenSettings(_app.Settings.IsLlmConfigured ? 0 : 2);
+        _app.OpenSettings((_app.Settings.LocalOnlyMode || !_app.Settings.IsLlmConfigured) ? 2 : 0);
     }
 }

@@ -37,9 +37,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var container: AppContainer
     private lateinit var masterSwitch: SwitchCompat
     private lateinit var permissionContainer: LinearLayout
+    private lateinit var weeklyReviewBanner: LinearLayout
+    private lateinit var weeklyReviewTv: TextView
     private lateinit var inlinePreviewCard: SubtitleCardView
-    private lateinit var inlineCopyChip: TextView
+    private lateinit var inlineActionRow: LinearLayout
     private lateinit var footerStatusTv: TextView
+    private lateinit var footerActionBtn: TextView
     private lateinit var playgroundInput: EditText
 
     private var selectedSimPackage: String = "com.tencent.mm"
@@ -89,6 +92,13 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
             topMargin = UiKit.dp(this@MainActivity, 12f)
+        })
+
+        page.addView(buildWeeklyReviewBanner(), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = UiKit.dp(this@MainActivity, 10f)
         })
 
         page.addView(buildInlineSubtitleStage(), LinearLayout.LayoutParams(
@@ -408,6 +418,46 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
+    private fun buildWeeklyReviewBanner(): LinearLayout {
+        weeklyReviewBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            val p = UiKit.dp(this@MainActivity, 12f)
+            setPadding(p, UiKit.dp(this@MainActivity, 9f), p, UiKit.dp(this@MainActivity, 9f))
+            background = UiKit.roundedBg(
+                this@MainActivity,
+                UiKit.COLOR_WARN_SOFT,
+                12f,
+                Color.parseColor("#FDE68A"),
+                1f
+            )
+        }
+        weeklyReviewTv = TextView(this).apply {
+            text = "★ 本周有收藏表达值得再看一眼"
+            setTextColor(Color.parseColor("#92400E"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val openBtn = UiKit.pillButton(
+            context = this,
+            label = "去看看 →",
+            fillColor = Color.WHITE,
+            textColor = UiKit.COLOR_ACCENT,
+            textSizeSp = 12f
+        ) {
+            container.settings.lastWeeklyReviewMs = System.currentTimeMillis()
+            container.settings.notifyChanged()
+            weeklyReviewBanner.visibility = View.GONE
+            SettingsDialog(this, container, initialTab = 3).show()
+        }
+        weeklyReviewBanner.addView(weeklyReviewTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = UiKit.dp(this@MainActivity, 8f)
+        })
+        weeklyReviewBanner.addView(openBtn)
+        return weeklyReviewBanner
+    }
+
     private fun buildInlineSubtitleStage(): FrameLayout {
         val stage = FrameLayout(this).apply {
             val pad = UiKit.dp(this@MainActivity, 16f)
@@ -423,7 +473,24 @@ class MainActivity : AppCompatActivity() {
             Gravity.CENTER
         ))
 
-        inlineCopyChip = TextView(this).apply {
+        inlineActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val saveChip = TextView(this).apply {
+            text = "★ 收藏"
+            setTextColor(Color.rgb(255, 224, 140))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(UiKit.dp(this@MainActivity, 8f), UiKit.dp(this@MainActivity, 3f), UiKit.dp(this@MainActivity, 8f), UiKit.dp(this@MainActivity, 3f))
+            background = UiKit.roundedBg(this@MainActivity, Color.argb(55, 255, 210, 100), 999f)
+            setOnClickListener {
+                container.pipeline.saveCurrentExpression()
+            }
+        }
+
+        val copyChip = TextView(this).apply {
             text = "复制"
             setTextColor(Color.argb(210, 226, 232, 240))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -436,7 +503,16 @@ class MainActivity : AppCompatActivity() {
                 container.pipeline.flashActionToast("已复制 ✓")
             }
         }
-        stage.addView(inlineCopyChip, FrameLayout.LayoutParams(
+
+        inlineActionRow.addView(saveChip, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            rightMargin = UiKit.dp(this@MainActivity, 6f)
+        })
+        inlineActionRow.addView(copyChip)
+
+        stage.addView(inlineActionRow, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.END
@@ -447,10 +523,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateInlineStage(payload: SubtitlePayload?, visible: Boolean, toast: String?) {
         val activePayload = if (visible && payload != null) {
-            inlineCopyChip.visibility = View.VISIBLE
+            inlineActionRow.visibility = View.VISIBLE
             payload
         } else {
-            inlineCopyChip.visibility = View.GONE
+            inlineActionRow.visibility = View.GONE
             SubtitlePayload.create(
                 sourceChinese = "在下方体验区或去微信输入中文，这里与屏幕顶部将同步浮现字幕",
                 englishRaw = "Subtle [[bilingual subtitles]] as you chat in WeChat.",
@@ -523,7 +599,7 @@ class MainActivity : AppCompatActivity() {
                 refreshScenePills()
                 val current = playgroundInput.text?.toString().orEmpty().trim()
                 if (current.isNotEmpty()) {
-                    container.pipeline.handleTypingUpdate(current, selectedSimPackage, isPasswordField = false)
+                    container.pipeline.handleTypingUpdate(current, selectedSimPackage, isPasswordField = false, bypassWhitelist = true)
                 }
             }
             sceneBtns.add(pkg to btn)
@@ -566,7 +642,7 @@ class MainActivity : AppCompatActivity() {
                 override fun afterTextChanged(s: Editable?) {
                     if (suppressPlaygroundWatcher) return
                     val text = s?.toString().orEmpty()
-                    container.pipeline.handleTypingUpdate(text, selectedSimPackage, isPasswordField = false)
+                    container.pipeline.handleTypingUpdate(text, selectedSimPackage, isPasswordField = false, bypassWhitelist = true)
                 }
             })
         }
@@ -580,7 +656,7 @@ class MainActivity : AppCompatActivity() {
         ) {
             val committed = playgroundInput.text?.toString().orEmpty().trim()
             if (committed.isEmpty()) return@pillButton
-            container.pipeline.handleCommitOrSend(committed, selectedSimPackage)
+            container.pipeline.handleCommitOrSend(committed, selectedSimPackage, bypassWhitelist = true)
             suppressPlaygroundWatcher = true
             playgroundInput.setText("")
             suppressPlaygroundWatcher = false
@@ -619,7 +695,7 @@ class MainActivity : AppCompatActivity() {
                 playgroundInput.setText(sampleText)
                 playgroundInput.setSelection(sampleText.length)
                 suppressPlaygroundWatcher = false
-                container.pipeline.handleCommitOrSend(sampleText, selectedSimPackage)
+                container.pipeline.handleCommitOrSend(sampleText, selectedSimPackage, bypassWhitelist = true)
             }
             sampleRow.addView(chip, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -647,7 +723,7 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(footerStatusTv)
 
-        val llmHintBtn = TextView(this).apply {
+        footerActionBtn = TextView(this).apply {
             text = "口语精翻推荐配 DeepSeek / 智谱免费 API →"
             setTextColor(UiKit.COLOR_ACCENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -658,7 +734,7 @@ class MainActivity : AppCompatActivity() {
                 SettingsDialog(this@MainActivity, container, initialTab = 2).show()
             }
         }
-        col.addView(llmHintBtn)
+        col.addView(footerActionBtn)
 
         return col
     }
@@ -667,11 +743,25 @@ class MainActivity : AppCompatActivity() {
         val s = container.settings
         val engineText = when {
             s.isLlmConfigured -> "AI 地道精翻（${s.llmModel}）"
+            s.localOnlyMode -> "本机离线模式（词库 + 口头禅 + 表达库）"
             s.enableFreeOnlineFallback -> "本地词库 + 免费在线整句"
             else -> "纯离线词库模式"
         }
-        val durText = if (s.keepSubtitlePinned) "常驻显示（回桌面自动收起）" else "停留 ${s.displayDurationSeconds.toInt()} 秒"
+        val durText = if (s.keepSubtitlePinned) "常驻（回桌面自动收起）" else "停留 ${s.displayDurationSeconds.toInt()} 秒"
         footerStatusTv.text = "当前引擎：$engineText  ·  $durText"
+        footerActionBtn.text = if (s.localOnlyMode) {
+            "需要整句联网或 DeepSeek / 智谱免费精翻？点此开启 →"
+        } else {
+            "口语精翻推荐配 DeepSeek / 智谱免费 API →"
+        }
+
+        val weekly = container.vault.weeklyReviewItems()
+        if (s.isWeeklyReviewDue && weekly.isNotEmpty()) {
+            weeklyReviewTv.text = "★ 本周有 ${weekly.size} 句收藏表达值得再看一眼"
+            weeklyReviewBanner.visibility = View.VISIBLE
+        } else {
+            weeklyReviewBanner.visibility = View.GONE
+        }
     }
 
     private fun openOverlayPermissionSettings() {

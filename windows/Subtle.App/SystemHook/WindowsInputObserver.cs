@@ -25,10 +25,12 @@ public sealed class WindowsInputObserver : IDisposable
     private const int GWL_STYLE = -16;
     private const int ES_PASSWORD = 0x0020;
 
+    private const int VK_BACK = 0x08;
     private const int VK_RETURN = 0x0D;
     private const int VK_SHIFT = 0x10;
     private const int VK_CONTROL = 0x11;
     private const int VK_MENU = 0x12;
+    private const int VK_DELETE = 0x2E;
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
@@ -65,6 +67,7 @@ public sealed class WindowsInputObserver : IDisposable
     private string _lastRawLine = "";
     private string? _lastProcessName;
     private string? _lastWindowTitle;
+    private DateTimeOffset _lastDeleteKeyTime = DateTimeOffset.MinValue;
     private bool _isDisposed;
 
     public WindowsInputObserver(TranslationPipeline pipeline)
@@ -112,6 +115,10 @@ public sealed class WindowsInputObserver : IDisposable
 
             if (!ctrlDown && !altDown && _pipeline.Settings.IsEnabled)
             {
+                if (vkCode == VK_BACK || vkCode == VK_DELETE)
+                {
+                    _lastDeleteKeyTime = DateTimeOffset.UtcNow;
+                }
                 if (vkCode == VK_RETURN && !shiftDown)
                 {
                     ScheduleEnterCheck();
@@ -135,7 +142,7 @@ public sealed class WindowsInputObserver : IDisposable
         {
             try
             {
-                await Task.Delay(55, cts.Token);
+                await Task.Delay(38, cts.Token);
                 if (cts.IsCancellationRequested) return;
                 var snap = await ReadFocusedInputSerializedAsync(cts.Token);
                 if (snap is not null && !cts.IsCancellationRequested)
@@ -167,7 +174,7 @@ public sealed class WindowsInputObserver : IDisposable
                 var proc = preSnap?.ProcessName ?? procBefore;
                 var title = preSnap?.WindowTitle ?? titleBefore;
 
-                await Task.Delay(90, cts.Token);
+                await Task.Delay(65, cts.Token);
                 if (cts.IsCancellationRequested) return;
 
                 var after = await ReadFocusedInputSerializedAsync(cts.Token);
@@ -222,9 +229,18 @@ public sealed class WindowsInputObserver : IDisposable
         if (string.IsNullOrEmpty(snap.Clause) && !string.IsNullOrEmpty(_lastNonEmptyClause))
         {
             var committed = _lastNonEmptyClause;
+            var wasRecentDelete = (DateTimeOffset.UtcNow - _lastDeleteKeyTime).TotalMilliseconds < 450;
+            var isLikelySend = !wasRecentDelete && PrivacyShield.ChineseCharacterCount(committed) >= 2;
             _lastNonEmptyClause = "";
             _lastRawLine = "";
-            _pipeline.HandleCommitOrSend(committed, snap.ProcessName, snap.WindowTitle);
+            if (isLikelySend)
+            {
+                _pipeline.HandleCommitOrSend(committed, snap.ProcessName, snap.WindowTitle);
+            }
+            else
+            {
+                _pipeline.HandleTypingUpdate("", snap.ProcessName, snap.WindowTitle, isPasswordField: false);
+            }
             return;
         }
 

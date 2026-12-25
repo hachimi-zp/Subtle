@@ -116,6 +116,8 @@ public partial class App : Application
                 catch { }
             }
         }));
+        menu.Items.Add("一句收藏当前表达 (Alt+Shift+S)", null, (_, _) => Dispatcher.Invoke(() => Pipeline.SaveCurrentExpression()));
+        menu.Items.Add("我的表达库与每周回顾", null, (_, _) => Dispatcher.Invoke(() => OpenSettings(3)));
         menu.Items.Add("隐藏当前字幕", null, (_, _) => Dispatcher.Invoke(() => Pipeline.HideImmediately()));
         menu.Items.Add(new WinForms.ToolStripSeparator());
 

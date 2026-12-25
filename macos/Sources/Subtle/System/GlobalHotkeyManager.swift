@@ -2,17 +2,20 @@ import Foundation
 import AppKit
 import Carbon
 
-/// Registers silent, zero-conflict global borrow hotkeys on macOS:
+/// Registers silent, zero-conflict global hotkeys on macOS:
 /// - Option+Shift+C: Copy current English subtitle to clipboard
 /// - Option+Shift+V: Paste current English subtitle directly into the active input field
+/// - Option+Shift+S: Save current expression into local Personal Vault ("一句收藏")
 @MainActor
 public final class GlobalHotkeyManager {
     private static let signature: OSType = 0x5342544C // 'SBTL'
     private static let copyHotkeyID: UInt32 = 1
     private static let pasteHotkeyID: UInt32 = 2
+    private static let saveHotkeyID: UInt32 = 3
 
     private var copyRef: EventHotKeyRef?
     private var pasteRef: EventHotKeyRef?
+    private var saveRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
     private let pipeline: TranslationPipeline
 
@@ -79,6 +82,14 @@ public final class GlobalHotkeyManager {
             0,
             &pasteRef
         )
+        RegisterEventHotKey(
+            UInt32(kVK_ANSI_S),
+            mods,
+            EventHotKeyID(signature: Self.signature, id: Self.saveHotkeyID),
+            GetApplicationEventTarget(),
+            0,
+            &saveRef
+        )
     }
 
     public func unregister() {
@@ -90,6 +101,10 @@ public final class GlobalHotkeyManager {
             UnregisterEventHotKey(ref)
             pasteRef = nil
         }
+        if let ref = saveRef {
+            UnregisterEventHotKey(ref)
+            saveRef = nil
+        }
         if let h = handlerRef {
             RemoveEventHandler(h)
             handlerRef = nil
@@ -98,6 +113,10 @@ public final class GlobalHotkeyManager {
 
     private func handleHotkey(id: UInt32) {
         guard pipeline.settings.enableBorrowHotkeys else { return }
+        if id == Self.saveHotkeyID {
+            _ = pipeline.saveCurrentExpression()
+            return
+        }
         guard let english = pipeline.currentPlainEnglish(), !english.isEmpty else { return }
 
         let pb = NSPasteboard.general
@@ -130,6 +149,7 @@ public final class GlobalHotkeyManager {
     deinit {
         if let ref = copyRef { UnregisterEventHotKey(ref) }
         if let ref = pasteRef { UnregisterEventHotKey(ref) }
+        if let ref = saveRef { UnregisterEventHotKey(ref) }
         if let h = handlerRef { RemoveEventHandler(h) }
     }
 }

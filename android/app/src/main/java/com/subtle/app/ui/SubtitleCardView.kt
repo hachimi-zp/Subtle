@@ -153,7 +153,9 @@ class SubtitleCardView(context: Context) : LinearLayout(context) {
                     payload.tier.badgeText
                 }
                 badgeView.text = badgeLabel
-                val warmBadge = payload.tier == DisplayTier.PHRASE || payload.tier == DisplayTier.IDIOMATIC_SENTENCE
+                val warmBadge = payload.tier == DisplayTier.SAVED ||
+                    payload.tier == DisplayTier.PHRASE ||
+                    payload.tier == DisplayTier.IDIOMATIC_SENTENCE
                 if (warmBadge) {
                     badgeView.setTextColor(Color.rgb(255, 224, 140))
                     badgeBgDrawable.setColor(Color.argb(54, 255, 210, 100))

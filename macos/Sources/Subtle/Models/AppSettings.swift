@@ -181,6 +181,11 @@ public final class AppSettings: ObservableObject {
         static let enableBorrowHotkeys = "subtype.enableBorrowHotkeys"
         static let showChineseSource = "subtype.showChineseSource"
         static let enableAppleOfflineL2 = "subtype.enableAppleOfflineL2"
+        static let localOnlyMode = "subtype.v5.localOnlyMode"
+        static let useAppWhitelist = "subtype.v5.useAppWhitelist"
+        static let appWhitelistText = "subtype.v5.appWhitelistText"
+        static let enableWeeklyReviewReminder = "subtype.v5.enableWeeklyReviewReminder"
+        static let lastWeeklyReviewMs = "subtype.v5.lastWeeklyReviewMs"
         static let enableFreeOnlineFallback = "subtype.enableFreeOnlineFallback"
         static let enableLLML3 = "subtype.enableLLML3"
         static let llmPreset = "subtype.llmPreset"
@@ -189,7 +194,10 @@ public final class AppSettings: ObservableObject {
         static let llmAPIKey = "subtype.llmAPIKey"
     }
 
+    public static let defaultMacWhitelistText = "WeChat, 微信, Feishu, 飞书, Lark, DingTalk, 钉钉, QQ, Notes, 备忘录, Slack, Code"
+
     private let defaults: UserDefaults
+    private let useSystemKeychain: Bool
 
     @Published public var isEnabled: Bool {
         didSet { defaults.set(isEnabled, forKey: Key.isEnabled) }
@@ -244,6 +252,24 @@ public final class AppSettings: ObservableObject {
     @Published public var enableAppleOfflineL2: Bool {
         didSet { defaults.set(enableAppleOfflineL2, forKey: Key.enableAppleOfflineL2) }
     }
+    /// Privacy-first default: true keeps all typed text strictly on-device (blocks cloud APIs & free online MT).
+    @Published public var localOnlyMode: Bool {
+        didSet { defaults.set(localOnlyMode, forKey: Key.localOnlyMode) }
+    }
+    /// When true, Subtle only activates inside apps listed in `appWhitelistText`.
+    @Published public var useAppWhitelist: Bool {
+        didSet { defaults.set(useAppWhitelist, forKey: Key.useAppWhitelist) }
+    }
+    @Published public var appWhitelistText: String {
+        didSet { defaults.set(appWhitelistText, forKey: Key.appWhitelistText) }
+    }
+    /// Opt-in gentle weekly review banner (default off).
+    @Published public var enableWeeklyReviewReminder: Bool {
+        didSet { defaults.set(enableWeeklyReviewReminder, forKey: Key.enableWeeklyReviewReminder) }
+    }
+    @Published public var lastWeeklyReviewMs: Int64 {
+        didSet { defaults.set(lastWeeklyReviewMs, forKey: Key.lastWeeklyReviewMs) }
+    }
     @Published public var enableFreeOnlineFallback: Bool {
         didSet { defaults.set(enableFreeOnlineFallback, forKey: Key.enableFreeOnlineFallback) }
     }
@@ -266,11 +292,31 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(llmModel, forKey: Key.llmModel) }
     }
     @Published public var llmAPIKey: String {
-        didSet { defaults.set(llmAPIKey, forKey: Key.llmAPIKey) }
+        didSet {
+            if useSystemKeychain {
+                KeychainStore.save(llmAPIKey)
+                defaults.removeObject(forKey: Key.llmAPIKey)
+            } else {
+                defaults.set(llmAPIKey, forKey: Key.llmAPIKey)
+            }
+        }
+    }
+
+    public var parsedWhitelistEntries: [String] {
+        appWhitelistText
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "\n" || $0 == ";" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    public var isLocalLoopbackLLM: Bool {
+        let lower = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return llmPreset == .ollama || lower.contains("127.0.0.1") || lower.contains("localhost")
     }
 
     public var isLLMConfigured: Bool {
         guard enableLLML3 else { return false }
+        if localOnlyMode && !isLocalLoopbackLLM { return false }
         let urlOK = !llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let modelOK = !llmModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if llmPreset.requiresAPIKey {
@@ -279,8 +325,15 @@ public final class AppSettings: ObservableObject {
         return urlOK && modelOK
     }
 
+    public var isWeeklyReviewDue: Bool {
+        guard enableWeeklyReviewReminder else { return false }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        return (nowMs - lastWeeklyReviewMs) >= (7 * 24 * 3600 * 1000)
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.useSystemKeychain = (defaults === UserDefaults.standard)
         self.isEnabled = defaults.object(forKey: Key.isEnabled) as? Bool ?? true
         self.hasCompletedOnboarding = defaults.object(forKey: Key.hasCompletedOnboarding) as? Bool ?? false
         self.displayStyle = DisplayStyle(rawValue: defaults.string(forKey: Key.displayStyle) ?? "") ?? .movieBar
@@ -299,12 +352,38 @@ public final class AppSettings: ObservableObject {
         self.showChineseSource = defaults.object(forKey: Key.showChineseSource) as? Bool ?? true
         self.enableAppleOfflineL2 = defaults.object(forKey: Key.enableAppleOfflineL2) as? Bool ?? true
         self.enableFreeOnlineFallback = defaults.object(forKey: Key.enableFreeOnlineFallback) as? Bool ?? true
-        self.enableLLML3 = defaults.object(forKey: Key.enableLLML3) as? Bool ?? false
+        let savedEnableL3 = defaults.object(forKey: Key.enableLLML3) as? Bool ?? false
+        self.enableLLML3 = savedEnableL3
+        // Privacy-first default: local-only on new installs (preserves already-enabled L3 users seamlessly)
+        if let savedLocal = defaults.object(forKey: Key.localOnlyMode) as? Bool {
+            self.localOnlyMode = savedLocal
+        } else {
+            self.localOnlyMode = !savedEnableL3
+        }
+        self.useAppWhitelist = defaults.object(forKey: Key.useAppWhitelist) as? Bool ?? false
+        self.appWhitelistText = defaults.string(forKey: Key.appWhitelistText) ?? Self.defaultMacWhitelistText
+        self.enableWeeklyReviewReminder = defaults.object(forKey: Key.enableWeeklyReviewReminder) as? Bool ?? false
+        self.lastWeeklyReviewMs = (defaults.object(forKey: Key.lastWeeklyReviewMs) as? NSNumber)?.int64Value ?? 0
 
         let savedPreset = LLMPreset(rawValue: defaults.string(forKey: Key.llmPreset) ?? "") ?? .deepseek
         self.llmPreset = savedPreset
         self.llmBaseURL = defaults.string(forKey: Key.llmBaseURL) ?? savedPreset.defaultBaseURL
         self.llmModel = defaults.string(forKey: Key.llmModel) ?? savedPreset.defaultModel
-        self.llmAPIKey = defaults.string(forKey: Key.llmAPIKey) ?? ""
+
+        if self.useSystemKeychain {
+            if let kcSecret = KeychainStore.load(), !kcSecret.isEmpty {
+                self.llmAPIKey = kcSecret
+                defaults.removeObject(forKey: Key.llmAPIKey)
+            } else if let legacy = defaults.string(forKey: Key.llmAPIKey), !legacy.isEmpty {
+                // One-time transparent migration from plaintext UserDefaults to macOS Keychain
+                self.llmAPIKey = legacy
+                KeychainStore.save(legacy)
+                defaults.removeObject(forKey: Key.llmAPIKey)
+            } else {
+                self.llmAPIKey = ""
+            }
+        } else {
+            self.llmAPIKey = defaults.string(forKey: Key.llmAPIKey) ?? ""
+        }
     }
 }

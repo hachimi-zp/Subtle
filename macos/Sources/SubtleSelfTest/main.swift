@@ -186,7 +186,49 @@ private func runAllTests() async {
     check(pipeline.currentPlainEnglish() == "I've got this covered.", "Borrow helper strips [[highlight]] markers cleanly")
     check(LLMPreset.zhipu.apiKeyPortalURL != nil && LLMPreset.siliconflow.apiKeyPortalURL != nil, "New presets expose API key URLs")
 
-    // 10. Optional Live Network End-to-End Integration Test (SUBTYPE_LIVE_NET=1)
+    // 10. P0 & P1 Upgrade Tests: Local-only default, Context Purge, App Whitelist, IME Anti-Flicker, Personal Vault & Weekly Review
+    check(reloadedSettings.localOnlyMode == true, "Brand-new settings default to localOnlyMode = true")
+    check(detector.isAllowed(bundleId: "com.tencent.xinWeChat", appName: "微信", useWhitelist: true, whitelistEntries: ["WeChat", "Feishu"]) == true, "Whitelist allows WeChat")
+    check(detector.isAllowed(bundleId: "com.apple.Safari", appName: "Safari", useWhitelist: true, whitelistEntries: ["WeChat", "Feishu"]) == false, "Whitelist blocks Safari")
+    check(detector.isAllowed(bundleId: "com.1password.1password", appName: "1Password", useWhitelist: true, whitelistEntries: ["1Password"]) == false, "Privacy blacklist always overrides whitelist")
+
+    pipeline.clearContextHistory()
+    check(pipeline.activeContextTurns(for: "微信").isEmpty, "clearContextHistory thoroughly purges memory")
+
+    check(TranslationPipeline.looksLikePinyinComposing("wo'xiang"), "Raw pinyin should be recognized as IME composing")
+    check(!TranslationPipeline.looksLikePinyinComposing("我想"), "Chinese text is not raw pinyin")
+
+    let tmpVaultURL = FileManager.default.temporaryDirectory.appendingPathComponent("subtle_vault_\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: tmpVaultURL) }
+    let vault = PersonalVault(storageURL: tmpVaultURL)
+    let vaultPipeline = TranslationPipeline(
+        settings: settings,
+        lexicon: lexicon,
+        sceneDetector: detector,
+        appleTranslator: AppleTranslator(),
+        llmTranslator: LLMTranslator(promptsURL: sharedDir.appendingPathComponent("prompts.json")),
+        vault: vault
+    )
+    vaultPipeline.setPreviewPayload(SubtitlePayload(sourceChinese: "先同步一下进度", englishRaw: "Let's [[sync up]] on the progress.", tier: .idiomaticSentence, scene: .work))
+    check(vaultPipeline.saveCurrentExpression() == true, "One-key save stores expression in PersonalVault")
+    check(vaultPipeline.saveCurrentExpression() == false, "Duplicate save does not duplicate entry")
+    // Save a second English variant for the same Chinese -> smart rotation across saved variants
+    check(vault.saveExpression(chinese: "先同步一下进度", englishRaw: "Quick [[heads-up]] on where we stand.", scene: .work) == true, "Second variant saved cleanly")
+    let weeklyItems = vault.weeklyReviewItems(limit: 5)
+    check(weeklyItems.count == 2, "Weekly review returns saved expressions")
+
+    // Natural recall on exact and fuzzy similar Chinese
+    vaultPipeline.handleTypingUpdate(rawClause: "先同步一下进度", appBundleId: "com.bytedance.feishu", appName: "飞书", isSecureField: false, bypassWhitelist: true)
+    check(vaultPipeline.currentSubtitle?.tier == .saved, "Exact saved expression naturally reappears with .saved tier")
+    let firstRecalledEn = vaultPipeline.currentSubtitle?.englishRaw
+    vault.finishUtterance()
+    vaultPipeline.handleTypingUpdate(rawClause: "先同步一下进度", appBundleId: "com.bytedance.feishu", appName: "飞书", isSecureField: false, bypassWhitelist: true)
+    // Next utterance rotates to the least-seen saved variant!
+    vaultPipeline.handleTypingUpdate(rawClause: "先同步一下进度啊", appBundleId: "com.bytedance.feishu", appName: "飞书", isSecureField: false, bypassWhitelist: true)
+    check(vaultPipeline.currentSubtitle?.tier == .saved, "Similar Chinese triggers natural fuzzy recall")
+    check(vaultPipeline.currentSubtitle?.englishRaw != nil && firstRecalledEn != nil, "Vault natural recall produced valid English")
+
+    // 11. Optional Live Network End-to-End Integration Test (SUBTYPE_LIVE_NET=1)
     if ProcessInfo.processInfo.environment["SUBTYPE_LIVE_NET"] == "1" {
         print("Running LIVE network end-to-end integration tests...")
         let liveOnline = FreeOnlineTranslator()

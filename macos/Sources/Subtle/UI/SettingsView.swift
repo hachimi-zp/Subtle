@@ -6,6 +6,7 @@ private enum SettingsSection: Int, CaseIterable, Identifiable {
     case appearance = 0
     case timing = 1
     case engine = 2
+    case vault = 3
 
     var id: Int { rawValue }
 
@@ -14,6 +15,7 @@ private enum SettingsSection: Int, CaseIterable, Identifiable {
         case .appearance: return "外观与字体"
         case .timing: return "时长与通用"
         case .engine: return "翻译引擎"
+        case .vault: return "表达库"
         }
     }
 
@@ -22,6 +24,7 @@ private enum SettingsSection: Int, CaseIterable, Identifiable {
         case .appearance: return "paintbrush.pointed.fill"
         case .timing: return "clock.fill"
         case .engine: return "cpu.fill"
+        case .vault: return "star.fill"
         }
     }
 }
@@ -31,11 +34,13 @@ public struct SettingsView: View {
     @ObservedObject var pipeline: TranslationPipeline
     @ObservedObject var appleTranslator: AppleTranslator
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
+    @ObservedObject var vault: PersonalVault
     let onClose: () -> Void
 
     @State private var selectedSection: SettingsSection = .appearance
     @State private var llmTestState: String = ""
     @State private var isTestingLLM: Bool = false
+    @State private var contextClearedHint: String = ""
 
     private let durationPresets: [Double] = [3, 6, 10, 20]
 
@@ -51,6 +56,7 @@ public struct SettingsView: View {
         self.pipeline = pipeline
         self.appleTranslator = appleTranslator
         self.launchAtLogin = launchAtLogin
+        self.vault = pipeline.vault
         self._selectedSection = State(initialValue: SettingsSection(rawValue: initialSection) ?? .appearance)
         self.onClose = onClose
     }
@@ -87,6 +93,8 @@ public struct SettingsView: View {
                     timingTab
                 case .engine:
                     engineTab
+                case .vault:
+                    vaultTab
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -336,11 +344,23 @@ public struct SettingsView: View {
 
                     Divider()
 
-                    Toggle("开启「顺手借用」静默快捷键（平时完全隐形，需要时秒用）", isOn: $settings.enableBorrowHotkeys)
-                    Text("• ⌥⇧C（Option + Shift + C）：一键复制当前底部英文字幕\n• ⌥⇧V（Option + Shift + V）：直接把当前英文字幕粘贴上屏到输入框")
+                    Toggle("开启「顺手借用 & 一句收藏」静默快捷键（平时完全隐形，需要时秒用）", isOn: $settings.enableBorrowHotkeys)
+                    Text("• ⌥⇧C：一键复制当前底部英文字幕\n• ⌥⇧V：直接把当前英文字幕粘贴上屏到输入框\n• ⌥⇧S：一句收藏到个人表达库（下次输入类似内容自动优先复现）")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+
+                settingsCard(title: "生效应用范围（隐私白名单）", icon: "checkmark.shield") {
+                    Toggle("仅在白名单应用中生效（关闭则对所有非敏感应用生效）", isOn: $settings.useAppWhitelist)
+                    if settings.useAppWhitelist {
+                        TextField("逗号分隔应用名或 Bundle ID，例如 WeChat, Feishu, Notes", text: $settings.appWhitelistText)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12))
+                        Text("默认已预设微信、飞书、钉钉、QQ、备忘录等；密码框与密码管理器始终强制跳过。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .padding(20)
@@ -378,9 +398,59 @@ public struct SettingsView: View {
                         )
                 )
 
+                // Privacy-first Local-Only Mode card
+                settingsCard(title: "隐私与联网策略（默认本机模式）", icon: "lock.shield.fill") {
+                    Toggle("纯本机离线模式（默认开启 · 打字内容绝不上传联网）", isOn: Binding(
+                        get: { settings.localOnlyMode },
+                        set: { newVal in
+                            settings.localOnlyMode = newVal
+                            if newVal {
+                                pipeline.clearContextHistory()
+                            }
+                        }
+                    ))
+                    Text(
+                        settings.localOnlyMode
+                            ? "当前仅使用本机 8 万词典、130+ 口头禅库、个人表达库、macOS 苹果离线翻译与本地 Ollama；不会向任何云端发送你的打字内容。"
+                            : "已允许联网翻译：可根据下方开关使用免费在线整句或 DeepSeek / 智谱等 AI 精翻。"
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
                 settingsCard(title: "L3 AI 地道精翻（推荐 DeepSeek / 智谱免费模型）", icon: "wand.and.stars") {
-                    Toggle("开启 AI 大模型地道精翻（口语 / 弹幕 / 职场 / 情绪语气全适配）", isOn: $settings.enableLLML3)
-                    Toggle("轻上下文连贯翻译（自动参考最近 2 句，解决聊天省略主语）", isOn: $settings.enableContextMemory)
+                    Toggle("开启 AI 大模型地道精翻（口语 / 弹幕 / 职场 / 情绪语气全适配）", isOn: Binding(
+                        get: { settings.enableLLML3 },
+                        set: { newVal in
+                            settings.enableLLML3 = newVal
+                            if newVal && !settings.isLocalLoopbackLLM {
+                                settings.localOnlyMode = false
+                            }
+                        }
+                    ))
+                    HStack {
+                        Toggle("轻上下文连贯翻译（自动参考最近 2 句，解决省略主语）", isOn: Binding(
+                            get: { settings.enableContextMemory },
+                            set: { newVal in
+                                settings.enableContextMemory = newVal
+                                if !newVal {
+                                    pipeline.clearContextHistory()
+                                }
+                            }
+                        ))
+                        Spacer()
+                        Button("立即清空上下文") {
+                            pipeline.clearContextHistory()
+                            contextClearedHint = "已彻底清空 ✓"
+                        }
+                        .controlSize(.small)
+                    }
+                    if !contextClearedHint.isEmpty {
+                        Text(contextClearedHint)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.green)
+                    }
 
                     Picker("服务商预设", selection: $settings.llmPreset) {
                         ForEach(LLMPreset.allCases) { preset in
@@ -410,7 +480,7 @@ public struct SettingsView: View {
                         HStack {
                             Text("API Key")
                                 .frame(width: 72, alignment: .leading)
-                            SecureField("粘贴你的 API Key（仅保存在本机）", text: $settings.llmAPIKey)
+                            SecureField("粘贴你的 API Key（通过 macOS 钥匙串加密存储）", text: $settings.llmAPIKey)
                                 .textFieldStyle(.roundedBorder)
                         }
                     }
@@ -447,8 +517,16 @@ public struct SettingsView: View {
                 }
 
                 settingsCard(title: "L2 免费基础整句层（未配 AI 时自动使用）", icon: "lock.shield") {
-                    Toggle("优先使用 macOS 系统原生免费离线整句翻译", isOn: $settings.enableAppleOfflineL2)
-                    Toggle("免配置免费在线整句兜底（已内置口语热词优化）", isOn: $settings.enableFreeOnlineFallback)
+                    Toggle("优先使用 macOS 系统原生免费离线整句翻译（本机离线可用）", isOn: $settings.enableAppleOfflineL2)
+                    Toggle("免配置免费在线整句兜底（开启后将自动关闭纯本机离线模式）", isOn: Binding(
+                        get: { !settings.localOnlyMode && settings.enableFreeOnlineFallback },
+                        set: { newVal in
+                            settings.enableFreeOnlineFallback = newVal
+                            if newVal {
+                                settings.localOnlyMode = false
+                            }
+                        }
+                    ))
 
                     HStack {
                         Text("苹果离线语言包：\(appleTranslator.status.chineseDescription)")
@@ -476,6 +554,95 @@ public struct SettingsView: View {
                     Text("已自动开启隐私护盾：密码框、1Password、钥匙串，以及手机号/银行卡/API Key 会自动静默跳过。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    // MARK: - Section 4: Personal Vault & Calm Weekly Review
+
+    private var vaultTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                settingsCard(title: "每周表达回顾（自愿开启 · 零打扰）", icon: "sparkles") {
+                    Toggle("每周温和提醒回顾少量值得记住的句子（默认关闭）", isOn: $settings.enableWeeklyReviewReminder)
+                    let weekly = vault.weeklyReviewItems(limit: 7)
+                    if weekly.isEmpty {
+                        Text("平时遇到喜欢的英文字幕，按 ⌥⇧S（或在首页点 ★ 收藏）即可一键收入本机表达库。下次输入相同或相似中文时，潜幕会自动优先复现它。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(weekly) { item in
+                                HStack(alignment: .center, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.chinese)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(.secondary)
+                                        Text(item.plainEnglish)
+                                            .font(.system(size: 13, weight: .medium))
+                                    }
+                                    Spacer()
+                                    Text("复现 \(item.seenCount) 次")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                    Button("复制") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(item.plainEnglish, forType: .string)
+                                    }
+                                    .controlSize(.mini)
+                                }
+                                .padding(8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.primary.opacity(0.04))
+                                )
+                            }
+                        }
+                        HStack {
+                            Spacer()
+                            Button("标记本周已回顾 ✓") {
+                                settings.lastWeeklyReviewMs = Int64(Date().timeIntervalSince1970 * 1000)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                settingsCard(title: "我的个人表达库（共 \(vault.items.count) 条 · 仅保存在本机）", icon: "star.fill") {
+                    if vault.items.isEmpty {
+                        Text("还没有收藏表达。遇到地道的英文句子时，随时按 ⌥⇧S 一句收藏。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(vault.items) { item in
+                                HStack(alignment: .center, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.chinese)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(.secondary)
+                                        Text(item.plainEnglish)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                    }
+                                    Spacer()
+                                    Button("复制") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(item.plainEnglish, forType: .string)
+                                    }
+                                    .controlSize(.mini)
+                                    Button("删除") {
+                                        vault.remove(id: item.id)
+                                    }
+                                    .controlSize(.mini)
+                                    .foregroundStyle(.red)
+                                }
+                                Divider()
+                            }
+                        }
+                    }
                 }
             }
             .padding(20)
@@ -546,6 +713,9 @@ public struct SettingsView: View {
         Task {
             do {
                 let output = try await pipeline.llmTranslator.testConnection(config: config)
+                if !settings.isLocalLoopbackLLM {
+                    settings.localOnlyMode = false
+                }
                 settings.enableLLML3 = true
                 llmTestState = "成功：\(output)"
             } catch {

@@ -1,6 +1,7 @@
 import Foundation
 
 public enum DisplayTier: String, Equatable, Sendable {
+    case saved             // Personal vault natural recall ("★ 复现")
     case word              // L1 local dictionary word gloss
     case phrase            // L1 curated colloquial phrase with silent rotation
     case offlineSentence   // L2 Apple on-device offline translation
@@ -9,6 +10,7 @@ public enum DisplayTier: String, Equatable, Sendable {
 
     public var badgeText: String {
         switch self {
+        case .saved: return "★ 复现"
         case .word: return "词"
         case .phrase: return "地道"
         case .offlineSentence: return "离线"

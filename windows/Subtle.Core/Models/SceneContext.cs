@@ -126,6 +126,29 @@ public sealed class AppSceneDetector
         return _ignoredNames.Contains(clean);
     }
 
+    public bool IsAllowed(string? processName, string? windowTitle, bool useWhitelist, IReadOnlyList<string> whitelistEntries)
+    {
+        if (IsIgnored(processName)) return false;
+        if (!useWhitelist) return true;
+
+        var proc = (processName ?? "").Trim().ToLowerInvariant();
+        if (proc.EndsWith(".exe", StringComparison.Ordinal)) proc = proc[..^4];
+        var title = (windowTitle ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(proc) && string.IsNullOrEmpty(title)) return false;
+
+        foreach (var raw in whitelistEntries)
+        {
+            var entry = (raw ?? "").Trim().ToLowerInvariant();
+            if (entry.EndsWith(".exe", StringComparison.Ordinal)) entry = entry[..^4];
+            if (string.IsNullOrEmpty(entry)) continue;
+            if (proc == entry || proc.Contains(entry, StringComparison.Ordinal) || title.Contains(entry, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public SceneKind Detect(string? processName, string? windowTitle = null)
     {
         var haystack = $"{processName ?? ""} {windowTitle ?? ""}".ToLowerInvariant();

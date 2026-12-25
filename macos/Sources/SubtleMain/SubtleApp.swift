@@ -185,6 +185,15 @@ struct SubtleApp: App {
                 }
             }
 
+            Button("一句收藏当前表达 (⌥⇧S)") {
+                _ = AppController.shared.pipeline.saveCurrentExpression()
+            }
+
+            Button("我的表达库与每周回顾") {
+                AppController.shared.openMainWindow()
+                AppController.shared.router.openSettings(section: 3)
+            }
+
             Button("隐藏当前字幕") {
                 AppController.shared.pipeline.hideImmediately()
             }

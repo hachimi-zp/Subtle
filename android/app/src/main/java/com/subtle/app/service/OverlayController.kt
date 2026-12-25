@@ -97,6 +97,10 @@ class OverlayController(
                 card.setOnClickListener {
                     copyCurrentEnglishToClipboard()
                 }
+                card.setOnLongClickListener {
+                    pipeline.saveCurrentExpression()
+                    true
+                }
             }
 
             val wrapper = FrameLayout(appContext).apply {

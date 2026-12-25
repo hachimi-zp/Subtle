@@ -173,4 +173,57 @@ public sealed class EngineTests
         Assert.NotNull(LLMPreset.Kimi.ApiKeyPortalUrl());
         Assert.NotNull(LLMPreset.Doubao.ApiKeyPortalUrl());
     }
+
+    [Fact]
+    public void P0AndP1PrivacyWhitelistVaultAndRecallWork()
+    {
+        var tmpSettings = Path.Combine(Path.GetTempPath(), $"subtle-p0-{Guid.NewGuid()}.json");
+        var tmpVault = Path.Combine(Path.GetTempPath(), $"subtle-vault-{Guid.NewGuid()}.json");
+        try
+        {
+            var settings = AppSettings.Load(tmpSettings);
+            Assert.True(settings.LocalOnlyMode);
+            settings.LlmApiKey = "sk-test-secret-123456";
+            var rawJson = File.ReadAllText(tmpSettings);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.DoesNotContain("sk-test-secret-123456", rawJson);
+                Assert.Contains("dpapi:", rawJson);
+            }
+            var reloaded = AppSettings.Load(tmpSettings);
+            Assert.Equal("sk-test-secret-123456", reloaded.LlmApiKey);
+
+            var detector = new AppSceneDetector(null);
+            Assert.True(detector.IsAllowed("WeChat.exe", "微信", useWhitelist: true, ["WeChat", "Feishu"]));
+            Assert.False(detector.IsAllowed("notepad.exe", "记事本", useWhitelist: true, ["WeChat", "Feishu"]));
+            Assert.False(detector.IsAllowed("1Password.exe", "1Password", useWhitelist: true, ["1Password"]));
+
+            Assert.True(TranslationPipeline.LooksLikePinyinComposing("wo'xiang"));
+            Assert.False(TranslationPipeline.LooksLikePinyinComposing("我想"));
+
+            var vault = new PersonalVault(tmpVault);
+            var lexicon = new LocalLexicon();
+            var pipeline = new TranslationPipeline(settings, lexicon, detector, vault: vault);
+
+            pipeline.RecordContextTurn("康神开播了", "Kangshen is live!", "WeChat.exe");
+            Assert.Single(pipeline.ActiveContextTurns("WeChat.exe"));
+            pipeline.ClearContextHistory();
+            Assert.Empty(pipeline.ActiveContextTurns("WeChat.exe"));
+
+            Assert.True(vault.SaveExpression("先同步一下进度", "Let's [[sync up]] on the progress.", SceneKind.Work));
+            Assert.False(vault.SaveExpression("先同步一下进度", "Let's sync up on the progress.", SceneKind.Work));
+            Assert.True(vault.SaveExpression("先同步一下进度", "Quick [[heads-up]] on where we stand.", SceneKind.Work));
+            Assert.Equal(2, vault.WeeklyReviewItems(5).Count);
+
+            pipeline.HandleTypingUpdate("先同步一下进度", "Feishu.exe", "飞书", isPasswordField: false, bypassWhitelist: true);
+            Assert.Equal(DisplayTier.Saved, pipeline.CurrentSubtitle?.Tier);
+            pipeline.HandleTypingUpdate("先同步一下进度吧", "Feishu.exe", "飞书", isPasswordField: false, bypassWhitelist: true);
+            Assert.Equal(DisplayTier.Saved, pipeline.CurrentSubtitle?.Tier);
+        }
+        finally
+        {
+            if (File.Exists(tmpSettings)) File.Delete(tmpSettings);
+            if (File.Exists(tmpVault)) File.Delete(tmpVault);
+        }
+    }
 }

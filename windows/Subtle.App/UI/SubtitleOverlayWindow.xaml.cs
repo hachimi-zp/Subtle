@@ -25,9 +25,11 @@ public partial class SubtitleOverlayWindow : Window
     private const uint MOD_SHIFT = 0x0004;
     private const uint MOD_NOREPEAT = 0x4000;
     private const uint VK_C = 0x43;
+    private const uint VK_S = 0x53;
     private const uint VK_V = 0x56;
     private const int HOTKEY_COPY_ID = 9101;
     private const int HOTKEY_PASTE_ID = 9102;
+    private const int HOTKEY_SAVE_ID = 9103;
 
     private const byte KEY_CONTROL = 0x11;
     private const byte KEY_SHIFT = 0x10;
@@ -63,9 +65,10 @@ public partial class SubtitleOverlayWindow : Window
         var source = HwndSource.FromHwnd(_hwnd);
         source?.AddHook(WndProc);
 
-        // Register silent borrow hotkeys: Alt+Shift+C (copy) and Alt+Shift+V (paste English)
+        // Register silent borrow & save hotkeys: Alt+Shift+C (copy), Alt+Shift+V (paste), Alt+Shift+S (save)
         RegisterHotKey(_hwnd, HOTKEY_COPY_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_C);
         RegisterHotKey(_hwnd, HOTKEY_PASTE_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_V);
+        RegisterHotKey(_hwnd, HOTKEY_SAVE_ID, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_S);
     }
 
     protected override void OnClosed(EventArgs e)
@@ -74,6 +77,7 @@ public partial class SubtitleOverlayWindow : Window
         {
             UnregisterHotKey(_hwnd, HOTKEY_COPY_ID);
             UnregisterHotKey(_hwnd, HOTKEY_PASTE_ID);
+            UnregisterHotKey(_hwnd, HOTKEY_SAVE_ID);
         }
         base.OnClosed(e);
     }
@@ -92,6 +96,14 @@ public partial class SubtitleOverlayWindow : Window
             {
                 handled = true;
                 HandleBorrowHotkey(paste: id == HOTKEY_PASTE_ID);
+            }
+            else if (id == HOTKEY_SAVE_ID)
+            {
+                handled = true;
+                if (_settings.EnableBorrowHotkeys)
+                {
+                    _pipeline.SaveCurrentExpression();
+                }
             }
         }
         return IntPtr.Zero;

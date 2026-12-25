@@ -28,6 +28,7 @@ public final class InputObserver {
     private var lastAppBundleId: String?
     private var lastAppName: String?
     private var lastActivityTime: Date = .distantPast
+    private var lastDeleteKeyTime: Date = .distantPast
     private var isRunning: Bool = false
 
     private static let chromiumKeywords = [
@@ -122,9 +123,18 @@ public final class InputObserver {
             AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         }
 
-        // Reset tracked utterance when switching apps
+        // Reset tracked utterance & purge context cleanly when switching into sensitive/disallowed apps
         lastNonEmptyClause = ""
         lastRawLine = ""
+        if !pipeline.sceneDetector.isAllowed(
+            bundleId: app.bundleIdentifier,
+            appName: app.localizedName,
+            useWhitelist: pipeline.settings.useAppWhitelist,
+            whitelistEntries: pipeline.settings.parsedWhitelistEntries
+        ) {
+            pipeline.clearContextHistory()
+            pipeline.hideImmediately()
+        }
     }
 
     private func handleGlobalKeyDown(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
@@ -145,6 +155,11 @@ public final class InputObserver {
         lastActivityTime = Date()
         startShortActivePolling()
 
+        // Track Backspace (51) / ForwardDelete (117) so deleting text down to empty is never misread as "Send"
+        if keyCode == 51 || keyCode == 117 {
+            lastDeleteKeyTime = Date()
+        }
+
         // Return (36) or Numpad Enter (76)
         let isEnterKey = (keyCode == 36 || keyCode == 76)
         if isEnterKey && !modifiers.contains(.shift) {
@@ -157,7 +172,7 @@ public final class InputObserver {
 
             enterCheckTask?.cancel()
             enterCheckTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 75_000_000) // 75ms for app to send/insert newline
+                try? await Task.sleep(nanoseconds: 55_000_000) // 55ms crisp verify for app send/newline
                 guard let self, !Task.isCancelled else { return }
                 let after = self.readFocusedInput()
                 let cleared = (after == nil || after?.clause.isEmpty == true)
@@ -178,10 +193,10 @@ public final class InputObserver {
             return
         }
 
-        // Regular keystroke: coalesce reads at 40ms to keep CPU tiny while staying crisp
+        // Regular keystroke: crisp 28ms coalesce keeps latency ultra-low while avoiding UI thrash
         coalesceTask?.cancel()
         coalesceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 40_000_000)
+            try? await Task.sleep(nanoseconds: 28_000_000)
             guard let self, !Task.isCancelled else { return }
             if let snapshot = self.readFocusedInput() {
                 self.dispatchSnapshot(snapshot)
@@ -189,13 +204,13 @@ public final class InputObserver {
         }
     }
 
-    /// Brief low-frequency poll only for 4 seconds after recent typing (catches IME candidate mouse clicks)
+    /// Brief low-frequency poll only for 3.5 seconds after recent typing (catches IME candidate mouse clicks)
     private func startShortActivePolling() {
         guard activePollTask == nil else { return }
         activePollTask = Task { [weak self] in
             while let self, !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 320_000_000)
-                if Date().timeIntervalSince(self.lastActivityTime) > 4.0 {
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                if Date().timeIntervalSince(self.lastActivityTime) > 3.5 {
                     break
                 }
                 if let front = NSWorkspace.shared.frontmostApplication,
@@ -226,16 +241,27 @@ public final class InputObserver {
             return
         }
 
-        // Detect chat-box clear (e.g. clicked Send button with mouse)
+        // Detect chat-box clear (e.g. clicked Send button with mouse), while ignoring Backspace deletions!
         if snapshot.clause.isEmpty && !lastNonEmptyClause.isEmpty {
             let committed = lastNonEmptyClause
+            let wasRecentDelete = Date().timeIntervalSince(lastDeleteKeyTime) < 0.45
+            let isLikelySend = !wasRecentDelete && PrivacyShield.chineseCharacterCount(committed) >= 2
             lastNonEmptyClause = ""
             lastRawLine = ""
-            pipeline.handleCommitOrSend(
-                committedClause: committed,
-                appBundleId: snapshot.appBundleId,
-                appName: snapshot.appName
-            )
+            if isLikelySend {
+                pipeline.handleCommitOrSend(
+                    committedClause: committed,
+                    appBundleId: snapshot.appBundleId,
+                    appName: snapshot.appName
+                )
+            } else {
+                pipeline.handleTypingUpdate(
+                    rawClause: "",
+                    appBundleId: snapshot.appBundleId,
+                    appName: snapshot.appName,
+                    isSecureField: false
+                )
+            }
             return
         }
 

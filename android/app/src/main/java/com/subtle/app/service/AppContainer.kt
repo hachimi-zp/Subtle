@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.subtle.app.engine.FreeOnlineTranslator
 import com.subtle.app.engine.LLMTranslator
 import com.subtle.app.engine.LocalLexicon
+import com.subtle.app.engine.PersonalVault
 import com.subtle.app.engine.TranslationPipeline
 import com.subtle.app.model.AppSceneDetector
 import com.subtle.app.model.AppSettings
@@ -15,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 
 class AppContainer private constructor(val appContext: Context) {
     private val prefs: SharedPreferences =
@@ -23,6 +25,7 @@ class AppContainer private constructor(val appContext: Context) {
 
     val settings: AppSettings = loadSettingsFromPrefs()
     val lexicon: LocalLexicon = LocalLexicon()
+    val vault: PersonalVault = PersonalVault(File(appContext.filesDir, "personal_vault.json"))
     val sceneDetector: AppSceneDetector
     val llmTranslator: LLMTranslator
     val pipeline: TranslationPipeline
@@ -50,6 +53,7 @@ class AppContainer private constructor(val appContext: Context) {
             sceneDetector = sceneDetector,
             freeOnlineTranslator = FreeOnlineTranslator(),
             llmTranslator = llmTranslator,
+            vault = vault,
             mainDispatcher = Dispatchers.Main
         )
 
@@ -115,6 +119,16 @@ class AppContainer private constructor(val appContext: Context) {
         s.showChineseSource = prefs.getBoolean("showChineseSource", true)
         s.enableFreeOnlineFallback = prefs.getBoolean("enableFreeOnlineFallback", true)
         s.enableLlmL3 = prefs.getBoolean("enableLlmL3", false)
+        s.localOnlyMode = if (prefs.contains("localOnlyMode")) {
+            prefs.getBoolean("localOnlyMode", true)
+        } else {
+            !s.enableLlmL3
+        }
+        s.useAppWhitelist = prefs.getBoolean("useAppWhitelist", false)
+        s.appWhitelistText = prefs.getString("appWhitelistText", AppSettings.DEFAULT_ANDROID_WHITELIST)
+            ?: AppSettings.DEFAULT_ANDROID_WHITELIST
+        s.enableWeeklyReviewReminder = prefs.getBoolean("enableWeeklyReviewReminder", false)
+        s.lastWeeklyReviewMs = prefs.getLong("lastWeeklyReviewMs", 0L)
         s.llmPreset = runCatching {
             LLMPreset.valueOf(prefs.getString("llmPreset", LLMPreset.DEEPSEEK.name)!!)
         }.getOrDefault(LLMPreset.DEEPSEEK)
@@ -122,11 +136,12 @@ class AppContainer private constructor(val appContext: Context) {
             ?: LLMPreset.DEEPSEEK.defaultBaseUrl
         s.llmModel = prefs.getString("llmModel", LLMPreset.DEEPSEEK.defaultModel)
             ?: LLMPreset.DEEPSEEK.defaultModel
-        s.llmApiKey = prefs.getString("llmApiKey", "") ?: ""
+        s.llmApiKey = SecureCredentialStore.loadApiKey(prefs)
         return s
     }
 
     private fun saveSettingsToPrefs() {
+        SecureCredentialStore.saveApiKey(prefs, settings.llmApiKey)
         prefs.edit()
             .putBoolean("isEnabled", settings.isEnabled)
             .putBoolean("hasCompletedOnboarding", settings.hasCompletedOnboarding)
@@ -144,12 +159,16 @@ class AppContainer private constructor(val appContext: Context) {
             .putBoolean("enableSceneAdaptation", settings.enableSceneAdaptation)
             .putBoolean("enableContextMemory", settings.enableContextMemory)
             .putBoolean("showChineseSource", settings.showChineseSource)
+            .putBoolean("localOnlyMode", settings.localOnlyMode)
+            .putBoolean("useAppWhitelist", settings.useAppWhitelist)
+            .putString("appWhitelistText", settings.appWhitelistText)
+            .putBoolean("enableWeeklyReviewReminder", settings.enableWeeklyReviewReminder)
+            .putLong("lastWeeklyReviewMs", settings.lastWeeklyReviewMs)
             .putBoolean("enableFreeOnlineFallback", settings.enableFreeOnlineFallback)
             .putBoolean("enableLlmL3", settings.enableLlmL3)
             .putString("llmPreset", settings.llmPreset.name)
             .putString("llmBaseUrl", settings.llmBaseUrl)
             .putString("llmModel", settings.llmModel)
-            .putString("llmApiKey", settings.llmApiKey)
             .apply()
     }
 

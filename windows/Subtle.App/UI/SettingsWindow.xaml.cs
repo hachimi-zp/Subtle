@@ -49,7 +49,11 @@ public partial class SettingsWindow : Window
         PauseSlider.Value = _settings.PauseTriggerMs;
         LaunchAtLoginCheck.IsChecked = LaunchAtLoginHelper.IsEnabled();
         BorrowHotkeysCheck.IsChecked = _settings.EnableBorrowHotkeys;
+        UseWhitelistCheck.IsChecked = _settings.UseAppWhitelist;
+        WhitelistBox.Text = _settings.AppWhitelistText;
+        WhitelistBox.IsEnabled = _settings.UseAppWhitelist;
 
+        LocalOnlyCheck.IsChecked = _settings.LocalOnlyMode;
         EnableLlmCheck.IsChecked = _settings.EnableLLML3;
         ContextMemoryCheck.IsChecked = _settings.EnableContextMemory;
         PresetCombo.SelectedIndex = Array.IndexOf(_presets, _settings.LlmPreset);
@@ -58,10 +62,12 @@ public partial class SettingsWindow : Window
         BaseUrlBox.Text = _settings.LlmBaseUrl;
         UpdatePresetGuide();
 
-        FreeOnlineCheck.IsChecked = _settings.EnableFreeOnlineFallback;
+        FreeOnlineCheck.IsChecked = !_settings.LocalOnlyMode && _settings.EnableFreeOnlineFallback;
         StopwordCheck.IsChecked = _settings.EnableStopwordFilter;
         SceneAdaptCheck.IsChecked = _settings.EnableSceneAdaptation;
 
+        WeeklyReviewCheck.IsChecked = _settings.EnableWeeklyReviewReminder;
+        RefreshVaultPanels();
         UpdateLabels();
     }
 
@@ -70,10 +76,13 @@ public partial class SettingsWindow : Window
         AppearanceSection.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
         TimingSection.Visibility = idx == 1 ? Visibility.Visible : Visibility.Collapsed;
         EngineSection.Visibility = idx == 2 ? Visibility.Visible : Visibility.Collapsed;
+        VaultSection.Visibility = idx == 3 ? Visibility.Visible : Visibility.Collapsed;
 
         StyleNavButton(NavAppearanceBtn, idx == 0);
         StyleNavButton(NavTimingBtn, idx == 1);
         StyleNavButton(NavEngineBtn, idx == 2);
+        StyleNavButton(NavVaultBtn, idx == 3);
+        if (idx == 3) RefreshVaultPanels();
     }
 
     private static void StyleNavButton(Button btn, bool active)
@@ -116,6 +125,7 @@ public partial class SettingsWindow : Window
     private void NavAppearance_Click(object sender, RoutedEventArgs e) => SwitchSection(0);
     private void NavTiming_Click(object sender, RoutedEventArgs e) => SwitchSection(1);
     private void NavEngine_Click(object sender, RoutedEventArgs e) => SwitchSection(2);
+    private void NavVault_Click(object sender, RoutedEventArgs e) => SwitchSection(3);
 
     private void AppearanceControl_Changed(object sender, RoutedEventArgs e) => ApplyAppearanceChanges();
 
@@ -151,8 +161,16 @@ public partial class SettingsWindow : Window
         _settings.KeepSubtitlePinned = KeepPinnedCheck.IsChecked == true;
         _settings.PauseTriggerMs = PauseSlider.Value;
         _settings.EnableBorrowHotkeys = BorrowHotkeysCheck.IsChecked == true;
+        _settings.UseAppWhitelist = UseWhitelistCheck.IsChecked == true;
+        WhitelistBox.IsEnabled = _settings.UseAppWhitelist;
         _pipeline.RefreshActiveDisplayTimer();
         UpdateLabels();
+    }
+
+    private void WhitelistBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loading) return;
+        _settings.AppWhitelistText = WhitelistBox.Text ?? "";
     }
 
     private void LaunchAtLoginCheck_Changed(object sender, RoutedEventArgs e)
@@ -222,16 +240,205 @@ public partial class SettingsWindow : Window
 
     private void EngineText_Changed(object sender, TextChangedEventArgs e) => ApplyEngineChanges();
 
+    private void LocalOnlyCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var localOnly = LocalOnlyCheck.IsChecked == true;
+        _settings.LocalOnlyMode = localOnly;
+        if (localOnly)
+        {
+            _pipeline.ClearContextHistory();
+            _loading = true;
+            FreeOnlineCheck.IsChecked = false;
+            _loading = false;
+        }
+        else
+        {
+            _loading = true;
+            FreeOnlineCheck.IsChecked = _settings.EnableFreeOnlineFallback;
+            _loading = false;
+        }
+    }
+
+    private void ClearContextBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _pipeline.ClearContextHistory();
+        ContextClearedLabel.Text = "✓ 已彻底清空上下文缓存";
+        ContextClearedLabel.Visibility = Visibility.Visible;
+    }
+
     private void ApplyEngineChanges()
     {
         if (_loading) return;
-        _settings.EnableLLML3 = EnableLlmCheck.IsChecked == true;
-        _settings.EnableContextMemory = ContextMemoryCheck.IsChecked == true;
+        var wantLlm = EnableLlmCheck.IsChecked == true;
+        _settings.EnableLLML3 = wantLlm;
+        if (wantLlm && !_settings.IsLocalLoopbackLlm && _settings.LocalOnlyMode)
+        {
+            _settings.LocalOnlyMode = false;
+            _loading = true;
+            LocalOnlyCheck.IsChecked = false;
+            _loading = false;
+        }
+        var wantCtx = ContextMemoryCheck.IsChecked == true;
+        _settings.EnableContextMemory = wantCtx;
+        if (!wantCtx)
+        {
+            _pipeline.ClearContextHistory();
+        }
         _settings.LlmModel = ModelBox.Text ?? "";
         _settings.LlmBaseUrl = BaseUrlBox.Text ?? "";
-        _settings.EnableFreeOnlineFallback = FreeOnlineCheck.IsChecked == true;
+        var wantFreeOnline = FreeOnlineCheck.IsChecked == true;
+        _settings.EnableFreeOnlineFallback = wantFreeOnline;
+        if (wantFreeOnline && _settings.LocalOnlyMode)
+        {
+            _settings.LocalOnlyMode = false;
+            _loading = true;
+            LocalOnlyCheck.IsChecked = false;
+            _loading = false;
+        }
         _settings.EnableStopwordFilter = StopwordCheck.IsChecked == true;
         _settings.EnableSceneAdaptation = SceneAdaptCheck.IsChecked == true;
+    }
+
+    private void WeeklyReviewCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _settings.EnableWeeklyReviewReminder = WeeklyReviewCheck.IsChecked == true;
+    }
+
+    private void MarkReviewedBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.LastWeeklyReviewMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        MarkReviewedBtn.Content = "本周已回顾 ✓";
+    }
+
+    private void RefreshVaultPanels()
+    {
+        var items = _pipeline.Vault.Items;
+        VaultCountHeader.Text = $"我的个人表达库（共 {items.Count} 条 · 仅保存在本机）";
+
+        WeeklyListPanel.Children.Clear();
+        var weekly = _pipeline.Vault.WeeklyReviewItems(7);
+        if (weekly.Count == 0)
+        {
+            WeeklyListPanel.Children.Add(new TextBlock
+            {
+                Text = "平时遇到喜欢的英文字幕，按 Alt+Shift+S（或在首页点 ★ 收藏）即可一键收入表达库。下次输入相同或相似中文时会自动优先复现。",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(107, 114, 128)),
+                TextWrapping = TextWrapping.Wrap
+            });
+            MarkReviewedBtn.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            MarkReviewedBtn.Visibility = Visibility.Visible;
+            foreach (var item in weekly)
+            {
+                WeeklyListPanel.Children.Add(BuildVaultRow(item, showDelete: false));
+            }
+        }
+
+        VaultListPanel.Children.Clear();
+        if (items.Count == 0)
+        {
+            VaultListPanel.Children.Add(new TextBlock
+            {
+                Text = "还没有收藏表达。遇到地道的英文句子时，随时按 Alt+Shift+S 一句收藏。",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(107, 114, 128)),
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else
+        {
+            foreach (var item in items)
+            {
+                VaultListPanel.Children.Add(BuildVaultRow(item, showDelete: true));
+            }
+        }
+    }
+
+    private UIElement BuildVaultRow(SavedExpression item, bool showDelete)
+    {
+        var border = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(249, 250, 251)),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        var dock = new DockPanel();
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var copyBtn = new Button
+        {
+            Content = "复制",
+            Padding = new Thickness(8, 2, 8, 2),
+            FontSize = 11,
+            Background = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(209, 213, 219))
+        };
+        copyBtn.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(item.PlainEnglish); } catch { }
+        };
+        actions.Children.Add(copyBtn);
+
+        if (showDelete)
+        {
+            var delBtn = new Button
+            {
+                Content = "删除",
+                Margin = new Thickness(6, 0, 0, 0),
+                Padding = new Thickness(8, 2, 8, 2),
+                FontSize = 11,
+                Background = Brushes.White,
+                BorderBrush = new SolidColorBrush(Color.FromRgb(252, 165, 165)),
+                Foreground = new SolidColorBrush(Color.FromRgb(220, 38, 38))
+            };
+            delBtn.Click += (_, _) =>
+            {
+                _pipeline.Vault.Remove(item.Id);
+                RefreshVaultPanels();
+            };
+            actions.Children.Add(delBtn);
+        }
+        else
+        {
+            actions.Children.Insert(0, new TextBlock
+            {
+                Text = $"复现 {item.SeenCount} 次",
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(107, 114, 128)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            });
+        }
+
+        DockPanel.SetDock(actions, Dock.Right);
+        dock.Children.Add(actions);
+
+        var textCol = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+        textCol.Children.Add(new TextBlock
+        {
+            Text = item.Chinese,
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.FromRgb(107, 114, 128)),
+            TextWrapping = TextWrapping.Wrap
+        });
+        textCol.Children.Add(new TextBlock
+        {
+            Text = item.PlainEnglish,
+            FontSize = 12.5,
+            FontWeight = FontWeights.Medium,
+            Foreground = new SolidColorBrush(Color.FromRgb(17, 24, 39)),
+            TextWrapping = TextWrapping.Wrap
+        });
+        dock.Children.Add(textCol);
+
+        border.Child = dock;
+        return border;
     }
 
     private async void TestLlmBtn_Click(object sender, RoutedEventArgs e)
@@ -245,6 +452,11 @@ public partial class SettingsWindow : Window
         {
             var output = await _pipeline.LlmTranslator.TestConnectionAsync(cfg);
             _loading = true;
+            if (!_settings.IsLocalLoopbackLlm)
+            {
+                _settings.LocalOnlyMode = false;
+                LocalOnlyCheck.IsChecked = false;
+            }
             _settings.EnableLLML3 = true;
             EnableLlmCheck.IsChecked = true;
             _loading = false;

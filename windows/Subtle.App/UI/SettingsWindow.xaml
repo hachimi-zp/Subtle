@@ -25,16 +25,18 @@
                     Background="#F3F4F6" BorderBrush="#D1D5DB" Click="PreviewBtn_Click" />
         </DockPanel>
 
-        <!-- Clean 3-pill Custom Navigation Bar -->
+        <!-- Clean 4-pill Custom Navigation Bar -->
         <Border Grid.Row="1" Background="White" BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="20,0,20,12">
             <Border Background="#ECEEF2" CornerRadius="10" Padding="4">
-                <UniformGrid Columns="3">
+                <UniformGrid Columns="4">
                     <Button x:Name="NavAppearanceBtn" Content="外观与字体" BorderThickness="0" Padding="0,7"
-                            FontSize="13" Click="NavAppearance_Click" />
+                            FontSize="12.5" Click="NavAppearance_Click" />
                     <Button x:Name="NavTimingBtn" Content="时长与通用" BorderThickness="0" Padding="0,7"
-                            FontSize="13" Click="NavTiming_Click" />
+                            FontSize="12.5" Click="NavTiming_Click" />
                     <Button x:Name="NavEngineBtn" Content="翻译引擎" BorderThickness="0" Padding="0,7"
-                            FontSize="13" Click="NavEngine_Click" />
+                            FontSize="12.5" Click="NavEngine_Click" />
+                    <Button x:Name="NavVaultBtn" Content="表达库" BorderThickness="0" Padding="0,7"
+                            FontSize="12.5" Click="NavVault_Click" />
                 </UniformGrid>
             </Border>
         </Border>
@@ -178,17 +180,45 @@
                             <Separator Margin="0,2,0,10" />
 
                             <CheckBox x:Name="BorrowHotkeysCheck"
-                                      Content="开启「顺手借用」静默快捷键（平时完全隐形，需要时秒用）"
+                                      Content="开启「顺手借用 &amp; 一句收藏」静默快捷键（平时完全隐形，需要时秒用）"
                                       Margin="0,0,0,6"
                                       Checked="TimingControl_Changed" Unchecked="TimingControl_Changed" />
-                            <TextBlock Text="• Alt + Shift + C：一键复制当前底部英文字幕&#x0a;• Alt + Shift + V：直接把当前英文字幕粘贴上屏到输入框"
+                            <TextBlock Text="• Alt + Shift + C：一键复制当前底部英文字幕&#x0a;• Alt + Shift + V：直接把当前英文字幕粘贴上屏到输入框&#x0a;• Alt + Shift + S：一句收藏到个人表达库（下次输入类似内容自动复现）"
                                        FontSize="11.5" Foreground="#6B7280" TextWrapping="Wrap" Margin="18,0,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="生效应用范围（隐私白名单）" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,16,0,8" />
+                    <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14">
+                        <StackPanel>
+                            <CheckBox x:Name="UseWhitelistCheck"
+                                      Content="仅在白名单应用中生效（关闭则对所有非敏感应用生效）"
+                                      Margin="0,0,0,8"
+                                      Checked="TimingControl_Changed" Unchecked="TimingControl_Changed" />
+                            <TextBox x:Name="WhitelistBox" Padding="6,4" FontSize="12"
+                                     TextChanged="WhitelistBox_TextChanged" />
+                            <TextBlock Text="逗号分隔进程名或窗口名（如 WeChat, Feishu, Notion）；密码框与密码管理器始终强制跳过。"
+                                       FontSize="11" Foreground="#6B7280" TextWrapping="Wrap" Margin="0,6,0,0" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
 
                 <!-- SECTION 2: Translation Engines -->
                 <StackPanel x:Name="EngineSection" Visibility="Collapsed">
+                    <!-- Privacy Local-Only Mode Card -->
+                    <TextBlock Text="隐私与联网策略（默认本机模式）" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8" />
+                    <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,14">
+                        <StackPanel>
+                            <CheckBox x:Name="LocalOnlyCheck"
+                                      Content="纯本机离线模式（默认开启 · 打字内容绝不上传联网）"
+                                      FontWeight="Medium"
+                                      Checked="LocalOnlyCheck_Changed" Unchecked="LocalOnlyCheck_Changed" />
+                            <TextBlock x:Name="LocalOnlyHintText"
+                                       Text="开启后仅使用本机 8 万词典、130+ 口头禅库、个人表达库与本地 Ollama；关闭后可启用免费在线整句或 DeepSeek / 智谱 AI 精翻。"
+                                       FontSize="11.5" Foreground="#6B7280" TextWrapping="Wrap" Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- DeepSeek Recommendation Banner -->
                     <Border Background="#FFFBEB" BorderBrush="#FDE68A" BorderThickness="1" CornerRadius="11" Padding="12" Margin="0,0,0,14">
                         <StackPanel>
@@ -204,8 +234,14 @@
                         <StackPanel>
                             <CheckBox x:Name="EnableLlmCheck" Content="开启 AI 大模型地道精翻（口语 / 弹幕 / 职场 / 情绪全适配）"
                                       Margin="0,0,0,8" Checked="EngineControl_Changed" Unchecked="EngineControl_Changed" />
-                            <CheckBox x:Name="ContextMemoryCheck" Content="轻上下文连贯翻译（自动参考最近 2 句，解决聊天省略主语）"
-                                      Margin="0,0,0,10" Checked="EngineControl_Changed" Unchecked="EngineControl_Changed" />
+                            <DockPanel Margin="0,0,0,10">
+                                <Button x:Name="ClearContextBtn" Content="立即清空上下文" DockPanel.Dock="Right"
+                                        Background="#F3F4F6" BorderBrush="#D1D5DB" FontSize="11.5" Padding="8,2"
+                                        Click="ClearContextBtn_Click" />
+                                <CheckBox x:Name="ContextMemoryCheck" Content="轻上下文连贯翻译（参考最近 2 句，解决省略主语）"
+                                          VerticalAlignment="Center" Checked="EngineControl_Changed" Unchecked="EngineControl_Changed" />
+                            </DockPanel>
+                            <TextBlock x:Name="ContextClearedLabel" FontSize="11" Foreground="#059669" Visibility="Collapsed" Margin="0,0,0,6" />
 
                             <DockPanel Margin="0,0,0,10">
                                 <TextBlock Text="服务商预设" Width="76" VerticalAlignment="Center" DockPanel.Dock="Left" />
@@ -223,7 +259,7 @@
 
                             <DockPanel Margin="0,0,0,10">
                                 <TextBlock Text="API Key" Width="76" VerticalAlignment="Center" DockPanel.Dock="Left" />
-                                <PasswordBox x:Name="ApiKeyBox" Padding="6,4" PasswordChanged="ApiKeyBox_PasswordChanged" />
+                                <PasswordBox x:Name="ApiKeyBox" Padding="6,4" ToolTip="已通过 Windows 系统 DPAPI 加密存储" PasswordChanged="ApiKeyBox_PasswordChanged" />
                             </DockPanel>
 
                             <DockPanel Margin="0,0,0,10">
@@ -256,9 +292,31 @@
                                       Margin="0,0,0,10" Checked="EngineControl_Changed" Unchecked="EngineControl_Changed" />
                             <CheckBox x:Name="SceneAdaptCheck" Content="无感场景自适应（自动区分微信口语 / 飞书职场 / 代码技术）"
                                       Margin="0,0,0,8" Checked="EngineControl_Changed" Unchecked="EngineControl_Changed" />
-                            <TextBlock Text="已自动开启隐私护盾：密码框、密码管理器，以及手机号/银行卡/API Key 会自动静默跳过。"
+                            <TextBlock Text="已自动开启隐私护盾：密码框、密码管理器，以及手机号/银行卡/API Key 会自动静默跳过；API Key 经 Windows 系统 DPAPI 加密保护。"
                                        FontSize="11.5" Foreground="#6B7280" TextWrapping="Wrap" />
                         </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- SECTION 3: Personal Vault & Weekly Review -->
+                <StackPanel x:Name="VaultSection" Visibility="Collapsed">
+                    <TextBlock Text="每周表达回顾（自愿开启 · 零打扰）" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8" />
+                    <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,16">
+                        <StackPanel>
+                            <CheckBox x:Name="WeeklyReviewCheck"
+                                      Content="每周温和提醒回顾少量值得记住的句子（默认关闭）"
+                                      Margin="0,0,0,10"
+                                      Checked="WeeklyReviewCheck_Changed" Unchecked="WeeklyReviewCheck_Changed" />
+                            <StackPanel x:Name="WeeklyListPanel" />
+                            <Button x:Name="MarkReviewedBtn" Content="标记本周已回顾 ✓" HorizontalAlignment="Right"
+                                    Margin="0,8,0,0" Background="#F3F4F6" BorderBrush="#D1D5DB"
+                                    Click="MarkReviewedBtn_Click" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock x:Name="VaultCountHeader" Text="我的个人表达库（仅保存在本机）" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8" />
+                    <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="12" Padding="14">
+                        <StackPanel x:Name="VaultListPanel" />
                     </Border>
                 </StackPanel>
             </Grid>

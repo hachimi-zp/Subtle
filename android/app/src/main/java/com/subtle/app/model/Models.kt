@@ -93,6 +93,19 @@ class AppSceneDetector(jsonText: String?) {
         return clean.isNotEmpty() && ignoredPackages.contains(clean)
     }
 
+    fun isAllowed(packageName: String?, useWhitelist: Boolean, whitelistEntries: List<String>): Boolean {
+        if (isIgnored(packageName)) return false
+        if (!useWhitelist) return true
+        val clean = packageName?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return false
+        for (raw in whitelistEntries) {
+            val entry = raw.trim().lowercase()
+            if (entry.isEmpty()) continue
+            if (clean == entry || clean.contains(entry)) return true
+        }
+        return false
+    }
+
     fun isLauncher(packageName: String?): Boolean {
         val clean = packageName?.trim()?.lowercase() ?: return false
         if (clean.isEmpty()) return false
@@ -198,6 +211,7 @@ enum class LLMPreset(
 }
 
 enum class DisplayTier(val badgeText: String) {
+    SAVED("★ 复现"),
     WORD("词"),
     PHRASE("地道"),
     ONLINE_SENTENCE("整句"),
@@ -312,6 +326,11 @@ class AppSettings {
     var enableSceneAdaptation: Boolean = true
     var enableContextMemory: Boolean = true
     var showChineseSource: Boolean = true
+    var localOnlyMode: Boolean = true
+    var useAppWhitelist: Boolean = false
+    var appWhitelistText: String = DEFAULT_ANDROID_WHITELIST
+    var enableWeeklyReviewReminder: Boolean = false
+    var lastWeeklyReviewMs: Long = 0L
     var enableFreeOnlineFallback: Boolean = true
     var enableLlmL3: Boolean = false
     var llmPreset: LLMPreset = LLMPreset.DEEPSEEK
@@ -321,11 +340,35 @@ class AppSettings {
 
     private val listeners = ArrayList<() -> Unit>()
 
+    val parsedWhitelistEntries: List<String>
+        get() = appWhitelistText
+            .split(',', '，', ';', '\n', '\r')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+    val isLocalLoopbackLlm: Boolean
+        get() {
+            val lower = llmBaseUrl.trim().lowercase()
+            return lower.contains("127.0.0.1") || lower.contains("localhost")
+        }
+
+    val isWeeklyReviewDue: Boolean
+        get() {
+            if (!enableWeeklyReviewReminder) return false
+            return (System.currentTimeMillis() - lastWeeklyReviewMs) >= (7L * 24 * 3600 * 1000)
+        }
+
     val isLlmConfigured: Boolean
         get() = enableLlmL3 &&
+            (!localOnlyMode || isLocalLoopbackLlm) &&
             llmBaseUrl.isNotBlank() &&
             llmModel.isNotBlank() &&
             llmApiKey.isNotBlank()
+
+    companion object {
+        const val DEFAULT_ANDROID_WHITELIST =
+            "com.tencent.mm, com.ss.android.lark, com.alibaba.android.rimet, com.tencent.mobileqq, com.xingin.xhs"
+    }
 
     fun applyPreset(preset: LLMPreset) {
         llmPreset = preset

@@ -69,8 +69,14 @@ class SubtleAccessibilityService : AccessibilityService() {
                 if (container.sceneDetector.isLauncher(pkg)) {
                     lastNonEmptyClause = ""
                     container.pipeline.handleHomeOrScreenOff()
-                } else if (container.sceneDetector.isIgnored(pkg)) {
+                } else if (!container.sceneDetector.isAllowed(
+                        pkg,
+                        container.settings.useAppWhitelist,
+                        container.settings.parsedWhitelistEntries
+                    )
+                ) {
                     lastNonEmptyClause = ""
+                    container.pipeline.clearContextHistory()
                     container.pipeline.hideImmediately()
                 }
             }
@@ -160,10 +166,11 @@ class SubtleAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Detect tapping "发送" in WeChat / Feishu / QQ: multi-character Chinese text clears to "" at once
+        // Detect tapping "发送" in WeChat / Feishu / QQ while distinguishing single-char Backspace deletion
         val wasRecentSameApp = pkg == lastTypingPackage && (now - lastTypingTimestampMs) < 120_000L
         val prev = lastNonEmptyClause
-        val isBulkClear = prev.length >= 2 && !(prev.length == 1 && event.removedCount <= 1)
+        val isSingleCharBackspace = event.removedCount == 1 && event.addedCount == 0
+        val isBulkClear = prev.length >= 2 && !isSingleCharBackspace
         if (wasRecentSameApp && isBulkClear && PrivacyShield.chineseCharacterCount(prev) >= 2) {
             lastNonEmptyClause = ""
             container.pipeline.handleCommitOrSend(prev, pkg)

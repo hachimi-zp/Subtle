@@ -80,6 +80,30 @@ public final class AppSceneDetector: Sendable {
         return ignoredBundles.contains(bid)
     }
 
+    /// Evaluates both the mandatory privacy blacklist and optional user app whitelist.
+    public func isAllowed(
+        bundleId: String?,
+        appName: String?,
+        useWhitelist: Bool,
+        whitelistEntries: [String]
+    ) -> Bool {
+        if isIgnored(bundleId: bundleId) { return false }
+        guard useWhitelist else { return true }
+
+        let bid = (bundleId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = (appName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if bid.isEmpty && name.isEmpty { return false }
+
+        for raw in whitelistEntries {
+            let entry = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if entry.isEmpty { continue }
+            if bid == entry || bid.contains(entry) || name.contains(entry) {
+                return true
+            }
+        }
+        return false
+    }
+
     public func detect(bundleId: String?, appName: String?) -> SceneKind {
         if let bid = bundleId?.lowercased(), let matched = bundleToScene[bid] {
             return matched

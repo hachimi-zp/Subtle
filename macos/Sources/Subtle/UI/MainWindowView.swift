@@ -48,6 +48,9 @@ public struct MainWindowView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     permissionCard
+                    if settings.isWeeklyReviewDue && !pipeline.vault.items.isEmpty {
+                        weeklyReviewQuietBanner
+                    }
                     PlaygroundCardView(pipeline: pipeline)
                     LiveSubtitleMiniStrip(pipeline: pipeline)
                     quietStatusFooter
@@ -191,6 +194,33 @@ public struct MainWindowView: View {
         )
     }
 
+    private var weeklyReviewQuietBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "star.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(.orange)
+            Text("本周有 \(pipeline.vault.weeklyReviewItems().count) 句收藏表达值得再看一眼")
+                .font(.system(size: 12.5, weight: .medium))
+            Spacer()
+            Button("去看看 →") {
+                settings.lastWeeklyReviewMs = Int64(Date().timeIntervalSince1970 * 1000)
+                router.openSettings(section: 3)
+            }
+            .buttonStyle(.link)
+            .font(.system(size: 12, weight: .medium))
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(0.09))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.22))
+                )
+        )
+    }
+
     // MARK: - Quiet Bottom Status Strip
 
     private var quietStatusFooter: some View {
@@ -214,7 +244,13 @@ public struct MainWindowView: View {
                 .font(.system(size: 11.5))
             }
 
-            if !settings.isLLMConfigured {
+            if settings.localOnlyMode {
+                Button("切换联网 / AI 精翻 →") {
+                    router.openSettings(section: 2)
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11.5, weight: .medium))
+            } else if !settings.isLLMConfigured {
                 Button("口语精翻推荐配 DeepSeek API →") {
                     router.openSettings(section: 2)
                 }
@@ -238,6 +274,10 @@ public struct MainWindowView: View {
         let engineLabel: String
         if settings.isLLMConfigured {
             engineLabel = "精翻已开启 · \(settings.llmModel)"
+        } else if settings.localOnlyMode {
+            engineLabel = appleTranslator.status == .installed && settings.enableAppleOfflineL2
+                ? "本机离线模式（词典 + 苹果离线）"
+                : "本机离线模式（词典 + 口头禅 + 表达库）"
         } else if appleTranslator.status == .installed && settings.enableAppleOfflineL2 {
             engineLabel = "免费基础翻译（本地词典 + 苹果离线）"
         } else if settings.enableFreeOnlineFallback {
@@ -290,14 +330,16 @@ private struct PlaygroundCardView: View {
                             rawClause: newValue,
                             appBundleId: simulatedBundleId(for: playgroundScene),
                             appName: playgroundScene.chineseLabel,
-                            isSecureField: false
+                            isSecureField: false,
+                            bypassWhitelist: true
                         )
                     },
                     onSubmit: { sent in
                         pipeline.handleCommitOrSend(
                             committedClause: sent,
                             appBundleId: simulatedBundleId(for: playgroundScene),
-                            appName: playgroundScene.chineseLabel
+                            appName: playgroundScene.chineseLabel,
+                            bypassWhitelist: true
                         )
                     }
                 )
@@ -318,7 +360,8 @@ private struct PlaygroundCardView: View {
                     pipeline.handleCommitOrSend(
                         committedClause: sent,
                         appBundleId: simulatedBundleId(for: playgroundScene),
-                        appName: playgroundScene.chineseLabel
+                        appName: playgroundScene.chineseLabel,
+                        bypassWhitelist: true
                     )
                 }
                 .buttonStyle(.borderedProminent)
@@ -336,7 +379,8 @@ private struct PlaygroundCardView: View {
                     pipeline.handleCommitOrSend(
                         committedClause: item.text,
                         appBundleId: simulatedBundleId(for: item.scene),
-                        appName: item.scene.chineseLabel
+                        appName: item.scene.chineseLabel,
+                        bypassWhitelist: true
                     )
                 }
             }
@@ -378,6 +422,11 @@ private struct LiveSubtitleMiniStrip: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer()
+                Button("★ 收藏") {
+                    _ = pipeline.saveCurrentExpression()
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11, weight: .medium))
                 Button("隐藏底部字幕") {
                     pipeline.hideImmediately()
                 }
