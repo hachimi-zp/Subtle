@@ -121,9 +121,18 @@ jobs:
             dist/Subtle-macOS-arm64.dmg
             dist/Subtle-macOS-arm64.zip
 
+      - name: Attach macOS packages to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Subtle 潜幕 ${{ github.ref_name }}"
+          files: |
+            dist/Subtle-macOS-arm64.dmg
+            dist/Subtle-macOS-arm64.zip
+
   release:
     name: Publish GitHub Release
-    needs: [ build-android, build-windows, build-macos ]
+    needs: [ build-android, build-windows ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -137,12 +146,6 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: Subtle-Windows-x64
-          path: release-assets
-
-      - name: Download macOS artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: Subtle-macOS-arm64
           path: release-assets
 
       - name: Create GitHub Release
@@ -167,5 +170,3 @@ jobs:
           files: |
             release-assets/Subtle-Android.apk
             release-assets/Subtle-Windows-x64.zip
-            release-assets/Subtle-macOS-arm64.dmg
-            release-assets/Subtle-macOS-arm64.zip
